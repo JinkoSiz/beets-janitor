@@ -299,6 +299,13 @@ nightly_body() {
     echo "=== $(date '+%F %T') новинки исполнителей"
     step follow 3600 python3 "$SCRIPTS"/follow.py
   fi
+  # дыры в альбомах (копии песен из других альбомов, докачка) и медленный
+  # повтор того, у чего кончились повторы follow; до обложек — у копий
+  # обложка альбома
+  if [ -f "$SCRIPTS"/fill.py ]; then
+    echo "=== $(date '+%F %T') дыры в альбомах и медленный повтор"
+    step fill 3600 python3 "$SCRIPTS"/fill.py
+  fi
   echo "=== $(date '+%F %T') обложки"
   step covers 3600 python3 "$SCRIPTS"/covers.py
   echo "=== $(date '+%F %T') чистка карантина"
