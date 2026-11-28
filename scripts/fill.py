@@ -291,9 +291,10 @@ def note_track(con, t, **kw):
 
 
 def fill_albums(con, L, only, copy, stats):
-    """Шаги 1 и 2 для релизов «в фонотеке». Вернуть [(релиз, дорожки качать)]."""
+    """Шаги 1 и 2 для релизов «в фонотеке» (у «не скачалось» — только копии).
+    Вернуть [(релиз, дорожки качать)]."""
     q = ("SELECT r.*, a.name AS artist, a.deezer_name FROM releases r JOIN artists a ON a.id = r.artist_id "
-         "WHERE r.status='in_library' AND r.type IN (%s)" % ",".join("?" * len(FILL_TYPES)))
+         "WHERE r.status IN ('in_library', 'failed') AND r.type IN (%s)" % ",".join("?" * len(FILL_TYPES)))
     params = list(FILL_TYPES)
     if only:
         q += " AND r.id=?"
@@ -343,7 +344,10 @@ def fill_albums(con, L, only, copy, stats):
             note_track(con, t, filled="copy", copy_of=fs(src.path))
             jdb.log_event(con, "fill", "copy", {"path": fs(src.path)},
                           {"path": fs(new.path), "release": rel["title"], "title": t["title"]}, item_id=new.id)
-        if need:
+        # у «не скачалось» недостающее качает медленный повтор, а копии —
+        # здесь: «Последний герой» висел 7 из 10, хотя все три песни лежали
+        # в других альбомах (2026-11-28)
+        if need and rel["status"] == "in_library":
             stats["need_tracks"] += len(need)
             stats["need_albums"] += 1
             to_get.append((rel, need))
