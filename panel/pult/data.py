@@ -588,6 +588,11 @@ def requests_list(con, guest=None, limit=200):
              "type": TYPE_TEXT.get(r["type"], r["type"] or "")} for r in rows]
 
 
+def busy(con):
+    """Что-то в очереди или качается — страницам со статусами стоит обновляться самим."""
+    return con.execute("SELECT 1 FROM releases WHERE status IN ('queued', 'downloading') LIMIT 1").fetchone() is not None
+
+
 def release_counts(con):
     c = {r["status"]: r["n"] for r in con.execute("SELECT status, count(*) n FROM releases GROUP BY status")}
     return {"all": sum(c.get(k, 0) for k in ("new", "queued", "downloading", "failed", "in_library", "skipped")),

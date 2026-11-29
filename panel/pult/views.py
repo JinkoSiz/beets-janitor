@@ -221,8 +221,9 @@ def review_replace(request, rid):
 def releases(request):
     f = request.GET.get("f", "all")
     con = data.jcon()
+    counts = data.release_counts(con)
     return render(request, "pult/releases.html", {
-        "f": f, "rels": data.releases(con, f), "counts": data.release_counts(con),
+        "f": f, "rels": data.releases(con, f), "counts": counts, "live": counts["work"] > 0,
         "auto": jdb.setting(con, "auto_download") == "1",
         "artists_n": con.execute("SELECT count(*) FROM artists WHERE follow=1 AND excluded=0 AND deezer_id IS NOT NULL").fetchone()[0]})
 
@@ -582,6 +583,7 @@ def requests_view(request):
     guest = auth.guest_of(request)
     only = guest or request.GET.get("guest") or None
     return render(request, "pult/requests.html", {"reqs": data.requests_list(con, only), "limit": data.guest_limit(con),
+                                                  "live": data.busy(con),
                                                   "today": len(data.guest_artists_today(con, guest)) if guest else None,
                                                   "only": None if guest else only})
 
