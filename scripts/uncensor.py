@@ -778,7 +778,11 @@ def check(con, it, auto, path=None, verbose=False):
                  for (a, b, kind, who), line in zip(spots_raw, lines)]
         cut = sum(b - a for a, b, _, _ in sure)
         lossless = str(it.format).upper() in LOSSLESS
-        can_auto = (auto and verdict == "censored" and fits(src, covers_all)
+        # «suspect» (место показал один эталон) тоже меняем сами: такие вопросы
+        # со скачанным оригиналом 24 раза из 25 решены «заменить» (2026-11-29),
+        # а 250 копились в пульте без ответа. Замена уходит с той же
+        # проверкой длины и сдвига, прежний звук — в карантин
+        can_auto = (auto and verdict in ("censored", "suspect") and fits(src, covers_all)
                     and cut <= MAX_CUT * lib["len"] and not lossless)
         where = "; ".join("%s–%s%s" % (mmss(s["t0"]), mmss(s["t1"]), " «%s»" % s["line"] if s["line"] else "")
                           for s in spots)
@@ -805,7 +809,6 @@ def check(con, it, auto, path=None, verbose=False):
             return "replacing"
 
         why = ("lossless сам не меняю" if lossless else
-               "место показал только один эталон" if verdict == "suspect" else
                "нет загрузки той же длины без сдвига" if not fits(src, covers_all) else
                "вырезано подозрительно много" if cut > MAX_CUT * lib["len"] else
                "звук эталона не скачался" if not file else

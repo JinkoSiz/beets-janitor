@@ -10,7 +10,7 @@ downtify берёт звук только с YouTube Music и иногда пр�
 
   от ref_ok  (0.85)   та же запись
   ниже ref_bad (0.60) другая песня: вопрос «подмена» в пульт
-  между               вопрос «проверить» в пульт
+  между               «не уверена»: только запись в checks, без вопроса
 
 Верные записи на проверке дали 92–98%, чужие песни — 53–56%. Не ровно 50:
 берётся лучший из тысяч сдвигов, и уже одно это поднимает случайное
@@ -259,7 +259,11 @@ def record(con, it, path, size, ref, sim, verdict):
         "similarity=excluded.similarity, verdict=excluded.verdict, checked_at=excluded.checked_at",
         (it.id, path, size, ref and ref["provider"], ref and ref["id"],
          None if sim is None else round(sim, 3), verdict, jdb.now()))
-    if verdict in ("substitution", "unsure"):
+    # «серую зону» (между ref_bad и ref_ok) в пульт не несём: до 2026-11-29
+    # на 108 таких вопросов из 108 ответ был «трек правильный», а вкладка
+    # «Решения» разрослась до сотен карточек. Вердикт unsure остаётся в
+    # checks — видно в журнале сверки; спрашиваем только ниже ref_bad
+    if verdict == "substitution":
         payload = {"path": path, "item_id": it.id, "artist": str(it.artist), "title": str(it.title),
                    "album": str(it.album), "length": round(float(it.length or 0), 1),
                    "similarity": round(sim, 3), "level": "bad" if verdict == "substitution" else "unsure",
