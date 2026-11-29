@@ -41,13 +41,15 @@ OG Buda так оказалось 11 треков из 41 (2026-10-22).
     обложка остаются, откат — из журнала. Формат — как у заменяемого файла:
     mp3 перекодируется в 320 кбит/с, opus и m4a кладутся как есть (иначе
     Navidrome делит альбом надвое, см. codec_for). Иначе — вопрос в пульт;
-  - место нашлось только у одного эталона — вопрос в пульт с обеими
-    версиями: сам скрипт по одному источнику не меняет;
+  - место нашлось только у одного эталона (suspect) — меняется так же сам
+    (с 2026-11-29: на такие вопросы ответ почти всегда был «заменить»);
   - файл громче эталонов и нигде не тише — это и есть оригинал (original):
     сверка по превью перестаёт по нему спрашивать;
   - эталонов нет — no_ref, повтор через 30 дней.
-Lossless (FLAC и подобное) сам не меняется никогда, только вопросом:
-звук с YouTube сжат, и решать, что важнее, должен человек.
+Lossless (FLAC и подобное) и звук из ролика 360p тоже меняются сами: хозяин
+решил, что без цензуры важнее, чем без сжатия (2026-11-29). Прежний звук —
+в карантине. Вопросом остаётся только запись другой длины или со сдвигом
+и слишком много вырезанного: там замена может поставить другую версию.
 
 YouTube после сотни-другой запросов подряд просит подтвердить, что мы не
 бот, — прогон тогда сразу останавливается: downtify ходит через тот же
@@ -777,13 +779,12 @@ def check(con, it, auto, path=None, verbose=False):
         spots = [{"t0": round(a, 1), "t1": round(b, 1), "kind": kind, "sure": len(who) >= 2, "line": line}
                  for (a, b, kind, who), line in zip(spots_raw, lines)]
         cut = sum(b - a for a, b, _, _ in sure)
-        lossless = str(it.format).upper() in LOSSLESS
         # «suspect» (место показал один эталон) тоже меняем сами: такие вопросы
         # со скачанным оригиналом 24 раза из 25 решены «заменить» (2026-11-29),
         # а 250 копились в пульте без ответа. Замена уходит с той же
         # проверкой длины и сдвига, прежний звук — в карантин
         can_auto = (auto and verdict in ("censored", "suspect") and fits(src, covers_all)
-                    and cut <= MAX_CUT * lib["len"] and not lossless)
+                    and cut <= MAX_CUT * lib["len"])
         where = "; ".join("%s–%s%s" % (mmss(s["t0"]), mmss(s["t1"]), " «%s»" % s["line"] if s["line"] else "")
                           for s in spots)
         if DRY:
@@ -793,7 +794,8 @@ def check(con, it, auto, path=None, verbose=False):
             return verdict
 
         file = prepare(src, lib, tmp, path) if src else None
-        # звук из ролика 360p хуже нашего: заменять им — только с согласия в пульте
+        # звук из ролика 360p хуже нашего, но без цензуры важнее (2026-11-29):
+        # меняем сами, а в журнал пишем битрейт
         low = is_fallback(file)
         source = brief(src) if src else None
         kbps = FALLBACK_KBPS.get(file) if low else None
@@ -801,15 +803,14 @@ def check(con, it, auto, path=None, verbose=False):
             source["fallback"] = True
             source["kbps"] = kbps
         refs_b = [brief(c) for c in refs]
-        if can_auto and file and not low:
+        if can_auto and file:
             jdb.enqueue(con, "replace", {"item_id": it.id, "file": file, "by": "uncensor",
                                          "censor": {"spots": spots, "source": source}})
             jdb.censor_set(con, it.id, path, size, "replacing", spots, refs_b, source)
             print("!! цензура  %s: %s -> заменю звуком %s (%s)" % (name, where, src["id"], src["channel"]))
             return "replacing"
 
-        why = ("lossless сам не меняю" if lossless else
-               "нет загрузки той же длины без сдвига" if not fits(src, covers_all) else
+        why = ("нет загрузки той же длины без сдвига" if not fits(src, covers_all) else
                "вырезано подозрительно много" if cut > MAX_CUT * lib["len"] else
                "звук эталона не скачался" if not file else
                "YouTube отдал звук только из ролика 360p (AAC %s кбит/с) — сам не меняю, "
