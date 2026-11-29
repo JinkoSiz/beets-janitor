@@ -262,9 +262,24 @@ def _star_norm(s):
     return re.sub(r"[^a-zа-я0-9*]+", " ", s).strip()
 
 
+def title_halves(s):
+    """«Удалил Твой Номер / Udalil Tvoy Nomer» — кириллица и транслит через
+    « / »: на YouTube Music у Молчат Дома только «Udalil Tvoy Nomer»
+    (2026-11-29). Само название и каждая его половинка."""
+    s = str(s or "")
+    return [s] + [p.strip() for p in s.split(" / ") if p.strip()] if " / " in s else [s]
+
+
 def same_title(a, b):
     """Одно и то же название. Звёздочки цензуры («НЕ **ЛАНЬ», «си**ки») —
-    любые буквы: на YouTube Music название бывает и заглушенным, и полным."""
+    любые буквы: на YouTube Music название бывает и заглушенным, и полным.
+    Двуязычное «А / B» совпадает с любой своей половинкой."""
+    if " / " in str(a or "") + str(b or ""):
+        return any(_same_title(x, y) for x in title_halves(a) for y in title_halves(b))
+    return _same_title(a, b)
+
+
+def _same_title(a, b):
     if versions(a) != versions(b):
         return False
     if disco.title_keys(a) & disco.title_keys(b):
