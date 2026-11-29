@@ -507,6 +507,8 @@ def recheck_downloads(con, lib):
     def put(rel, status, note):
         if not DRY:
             con.execute("UPDATE releases SET status=?, note=? WHERE id=?", (status, note, rel["id"]))
+            if status == "in_library":
+                ARRIVED.append(rel["id"])
         print("   %s %-22s %-34s %s" % ("=" if status == "in_library" else "!", (rel["artist"] or "")[:22],
                                        rel["title"][:34], note or "в фонотеке"))
 
@@ -616,6 +618,35 @@ def recheck_downloads(con, lib):
     return moved, failed
 
 
+ARRIVED = []   # релизы, ставшие «в фонотеке» за этот запуск (recheck_downloads)
+
+
+def fill_arrived(con):
+    """Доехавшему альбому сразу — копии песен, что уже лежат в других
+    альбомах (fill.py, шаг 1). Раньше это делалось только ночью, и альбом,
+    докачанный днём, до утра был дырявым: «CREEPSHOW 2» — 12 из 14,
+    «Demon pump» и «Мои ангелы» были синглами (2026-11-29). Новых закачек
+    отсюда не ставим (--no-download): их бюджет — ночной."""
+    if DRY or not ARRIVED:
+        return
+    import subprocess
+    con.commit()
+    fill = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fill.py")
+    for rid in dict.fromkeys(ARRIVED):
+        try:
+            r = subprocess.run([sys.executable, fill, "--release", str(rid), "--no-download"],
+                               capture_output=True, text=True, timeout=900)
+        except subprocess.TimeoutExpired:
+            print("   !! fill.py --release %d: не уложился в 15 мин" % rid)
+            continue
+        for line in (r.stdout or "").splitlines():
+            if line.startswith("   + "):
+                print(line)
+        if r.returncode:
+            print("   !! fill.py --release %d: %s" % (rid, (r.stderr or "").strip().splitlines()[-1:] or "ошибка"))
+    del ARRIVED[:]
+
+
 def loose_key(title):
     s = (title or "").lower().replace("ё", "е")
     return re.sub(r"[\W_]+", "", s)
@@ -681,6 +712,7 @@ def main():
         # incoming, чтобы скачанный релиз не висел «качается» до ночи
         arrived, failed = recheck_downloads(con, disco.Library())
         print("доехало до фонотеки релизов: %d, не скачалось: %d" % (arrived, failed))
+        fill_arrived(con)
         if os.environ.get("JANITOR_STATS_OUT") and not DRY:
             with open(os.environ["JANITOR_STATS_OUT"], "w", encoding="utf-8") as f:
                 json.dump({"arrived": arrived, "failed": failed}, f)
@@ -690,6 +722,7 @@ def main():
         # ли оно в downtify; пишем в лог только перемены
         if con.execute("SELECT 1 FROM releases WHERE status='downloading' LIMIT 1").fetchone():
             recheck_downloads(con, disco.Library())
+            fill_arrived(con)
         return
     if "--retry" in sys.argv:
         n = retry_failed(con)
