@@ -263,7 +263,19 @@ def search_artists(name, lib, limit=6):
     из них уже лежит в фонотеке у исполнителя с таким именем. Сортировка:
     совпало имя, потом пересечение, потом число поклонников.
     """
-    j = deezer("search/artist", q=name, limit=limit) or {}
+    # У Deezer бывает две карточки одной группы: кириллическая с парой
+    # синглов и латинская со всей дискографией («Молчат Дома» 2 релиза,
+    # «Molchat Doma» 19). По кириллице латинскую поиск не показывает,
+    # поэтому ищем ещё и транслитом и сливаем по ID (2026-11-29).
+    queries = [name]
+    lat = norm_name(name).translate(TRANSLIT)
+    if re.search(r"[а-я]", norm_name(name)) and lat:
+        queries.append(lat)
+    found = {}
+    for q in queries:
+        for a in (deezer("search/artist", q=q, limit=limit) or {}).get("data") or []:
+            found.setdefault(a["id"], a)
+    j = {"data": list(found.values())}
     mine = defaultdict(set)
     for it in lib.of_artist(name):
         mine[norm_title(it["title"])].add(it["id"])
