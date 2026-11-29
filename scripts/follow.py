@@ -61,6 +61,7 @@ DRY = "--dry" in sys.argv
 RESOLVE_PER_RUN = 40      # столько новых исполнителей опознаём в Deezer за ночь
 NEW_DAYS = 60             # релиз старше — не новинка, а поздно добавленный старый
 ARRIVE_HOURS = 6          # скачанное не доехало до фонотеки за столько — «не скачалось»
+LOST_GRACE_MIN = 15       # downtify не знает о дорожке столько минут после заявки — очередь потеряна
 RETRY_MAX = 3             # попыток скачать релиз, считая первую; дальше решать в пульте
 RETRY_MAX_BLOCKED = 8     # то же, если мешала только блокировка YouTube или потеря очереди downtify
 YT_TRIP = 10              # столько отказов YouTube за YT_WINDOW минут — пауза закачек
@@ -570,9 +571,10 @@ def recheck_downloads(con, lib):
         lost = [t for t in rest if not_in_spotify(t)]
         late = [t for t in rest if t["id"] not in broken and not not_in_spotify(t) and t not in twin_other]
         since = parse_ts(rel["decided_at"])
-        if late and since is not None and now - since < datetime.timedelta(hours=ARRIVE_HOURS):
-            continue
-        if queue is not None:
+        # потерю очереди видно сразу, не через ARRIVE_HOURS: после выключения
+        # света 2026-11-29 21 релиз висел «качается», хотя downtify о них уже
+        # не знал. LOST_GRACE_MIN — чтобы свежая заявка успела дойти до downtify
+        if queue is not None and (since is None or now - since >= datetime.timedelta(minutes=LOST_GRACE_MIN)):
             # downtify ответил, но о дорожке не знает ничего: очередь живёт в
             # памяти и пропала при перезапуске (2026-11-20 так пропали 77
             # дорожек Кино). Это не «не доехало», а повод повторить
@@ -587,6 +589,8 @@ def recheck_downloads(con, lib):
                     broken[t["id"]] = LOST
             late = [t for t in late if t["id"] not in broken]
             remember(con, rest, broken)
+        if late and since is not None and now - since < datetime.timedelta(hours=ARRIVE_HOURS):
+            continue
         wrong = [t for t in twin_other if t["id"] not in broken]
         failed += 1
         parts = []
