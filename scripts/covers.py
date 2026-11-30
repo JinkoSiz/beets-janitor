@@ -33,6 +33,8 @@ from retry import translit, words  # noqa: E402
 
 DRY = "--dry" in sys.argv
 LIMIT = int(os.environ.get("COVERS_LIMIT", "0"))
+# --since ЭПОХА: только дорожки, добавленные после (доводка свежего, finish.py)
+SINCE = float(sys.argv[sys.argv.index("--since") + 1]) if "--since" in sys.argv else None
 PAUSE = 0.4
 MIN_BYTES = 5000
 
@@ -319,6 +321,8 @@ def main():
     for it in lib.items(""):
         if not it.singleton:
             continue
+        if SINCE is not None and float(it.added or 0) <= SINCE:
+            continue
         p = it.path.decode("utf-8", "replace")
         if not os.path.isfile(p):
             continue
@@ -387,8 +391,9 @@ def main():
     print("обложек по треку: %d, по тегу альбома: %d, не нашлось: %d (вопросов в пульт: %d)"
           % (ok, by_album, left, asked))
     alb_ok, alb_fail, alb_fail_items = albums(lib, mediafile)
-    if not DRY:
-        # для сводки пульта: сколько дорожек осталось без картинки
+    if not DRY and SINCE is None:
+        # для сводки пульта: сколько дорожек осталось без картинки (по свежему
+        # срезу счёт был бы неполным — его пишет только полный прогон)
         import janitordb
         janitordb.meta_set(db(), "art_missing", left + alb_fail_items)
     stats_out = os.environ.get("JANITOR_STATS_OUT")
@@ -450,6 +455,8 @@ def albums(lib, mediafile):
             continue
         its = list(a.items())
         if not its:
+            continue
+        if SINCE is not None and not any(float(i.added or 0) > SINCE for i in its):
             continue
         # Картинка уже встроена во все дорожки — делать нечего. Файл обложки
         # в общую папку мы нарочно не кладём (см. ниже), и без этой проверки

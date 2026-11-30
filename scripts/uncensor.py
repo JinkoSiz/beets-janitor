@@ -124,6 +124,10 @@ AGREE = 0.2
 MAX_CUT = 0.15            # «вырезано» больше этой доли трека — не цензура, спросить
 PAUSE = 2.0               # между обращениями к YouTube, с
 DEADLINE = 170 * 60       # прогон не дольше, с: ночью есть и другая работа
+FRESH_DEADLINE = 20 * 60  # то же для свежего днём (--since): сторож в это время не разбирает incoming
+# --since ЭПОХА: только дорожки, добавленные после (доводка свежего, finish.py),
+# не больше censor_fresh_limit за раз — YouTube нужен и закачкам downtify
+SINCE = float(sys.argv[sys.argv.index("--since") + 1]) if "--since" in sys.argv else None
 RECHECK = {"failed": 1, "no_ref": 30, "replacing": 2}
 LOSSLESS = {"FLAC", "ALAC", "WAV", "AIFF", "APE", "WAVPACK"}
 
@@ -901,6 +905,10 @@ def main():
 
     items = [it for it in lib.items("") if os.path.isfile(it.path.decode("utf-8", "replace"))]
     ru = russian(items)
+    if SINCE is not None:
+        # русскость решается по всей фонотеке (исполнитель с кириллицей в
+        # других дорожках), а проверяется только свежее
+        ru = [it for it in ru if float(it.added or 0) > SINCE]
     rows = {r["item_id"]: r for r in con.execute("SELECT * FROM censor")}
 
     def size(it):
@@ -911,16 +919,17 @@ def main():
 
     # свежие импорты первыми: цензура в новой закачке важнее старой фонотеки
     queue = sorted((it for it in ru if due(rows.get(it.id), size(it))), key=lambda i: -float(i.added or 0))
-    limit = int(float(jdb.setting(con, "censor_limit")))
+    limit = int(float(jdb.setting(con, "censor_fresh_limit" if SINCE is not None else "censor_limit")))
+    deadline = FRESH_DEADLINE if SINCE is not None else DEADLINE
     take = queue[:limit]
-    print("русских дорожек: %d из %d, к проверке: %d, останется на следующие ночи: %d"
-          % (len(ru), len(items), len(take), len(queue) - len(take)))
+    print("русских дорожек%s: %d из %d, к проверке: %d, останется на следующие ночи: %d"
+          % (" среди свежих" if SINCE is not None else "", len(ru), len(items), len(take), len(queue) - len(take)))
 
     stats = collections.Counter()
     started = time.time()
     try:
         for it in take:
-            if time.time() - started > DEADLINE:
+            if time.time() - started > deadline:
                 print("-- время прогона вышло, остальное в следующую ночь")
                 break
             try:

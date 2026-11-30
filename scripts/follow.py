@@ -621,6 +621,15 @@ def recheck_downloads(con, lib):
 ARRIVED = []   # релизы, ставшие «в фонотеке» за этот запуск (recheck_downloads)
 
 
+def queue_finish(con):
+    """Доехавшие релизы — в очередь доводки (finish.py): она прогонит по ним
+    ночную цепочку и напишет в Telegram «готово, можно слушать»."""
+    if DRY or not ARRIVED:
+        return
+    have = jdb.loads(jdb.meta_get(con, "finish_pending"), []) or []
+    jdb.meta_set(con, "finish_pending", json.dumps(list(dict.fromkeys(have + ARRIVED))))
+
+
 def fill_arrived(con):
     """Доехавшему альбому сразу — копии песен, что уже лежат в других
     альбомах (fill.py, шаг 1). Раньше это делалось только ночью, и альбом,
@@ -629,6 +638,7 @@ def fill_arrived(con):
     отсюда не ставим (--no-download): их бюджет — ночной."""
     if DRY or not ARRIVED:
         return
+    queue_finish(con)
     import subprocess
     con.commit()
     fill = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fill.py")
@@ -767,6 +777,7 @@ def main():
         new += n
         queued += q
     arrived, failed = recheck_downloads(con, lib)
+    queue_finish(con)
     print("проверено исполнителей: %d (впервые: %d) | новинок: %d | в очередь на скачивание: %d | "
           "доехало до фонотеки: %d | не скачалось: %d" % (len(rows), firsts, new, queued, arrived, failed))
 

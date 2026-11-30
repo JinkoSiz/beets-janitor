@@ -474,6 +474,8 @@ DEFAULTS = {
     "censor_enabled": "1",
     "censor_auto": "1",
     "censor_limit": "300",
+    "censor_fresh_limit": "40",  # цензура свежего сразу после закачки (finish.py), дорожек за раз
+    "finish_enabled": "1",       # finish.py: доводить свежее сразу, а не ночью
     "guest_artists_day": "10",  # исполнителей в день у гостя пульта; релизов у каждого — сколько угодно
     "auto_resolve": "1",        # autoresolve.py: закрывать однозначные вопросы пульта самому
     "autoresolve_limit": "400",  # запросов к AcoustID за прогон

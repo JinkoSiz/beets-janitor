@@ -150,6 +150,9 @@ STEP_TEXT = {
         s.get("arrived", 0), ", не скачалось <b>%d</b>" % s["failed"] if s.get("failed") else ""),
     "covers": lambda s: "обложек <b>+%d</b>, не нашлось %d" % (
         s.get("singles_found", 0) + s.get("albums_found", 0), s.get("singles_missing", 0) + s.get("albums_missing", 0)),
+    "finish": lambda s: ("свежих дорожек %d, ждёт конца закачек (качается %d)" % (s.get("fresh", 0), s["waited"])
+                         if s.get("waited") else "доведено свежих дорожек <b>%d</b>%s" % (
+                             s.get("fresh", 0), ", готово релизов <b>%d</b>" % s["announced"] if s.get("announced") else "")),
     "import": lambda s: "дублей в карантин %d, других версий %d" % (s.get("leftovers_parked", 0), s.get("leftovers_versions", 0)),
 }
 

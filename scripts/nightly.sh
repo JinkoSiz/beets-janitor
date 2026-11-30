@@ -317,6 +317,8 @@ nightly_body() {
   echo "-- отказов 429 за ночь: $(grep -c "^$(date '+%F').*429" "$CONFIG/net.log" 2>/dev/null)"
   # объём фонотеки для сводки пульта: сам он её обходить не будет
   jdb meta-set music_bytes "$(du -sb "$LIBRARY" 2>/dev/null | cut -f1)"
+  # всё, что сейчас в фонотеке, ночь довела — днём заново не гоняем
+  [ -f "$SCRIPTS"/finish.py ] && python3 "$SCRIPTS"/finish.py --mark
   echo "=== $(date '+%F %T') ночная работа завершена"
   [ -n "$RUN_ID" ] && jdb run-finish "$RUN_ID" ok
   unset JANITOR_RUN_ID
@@ -343,6 +345,10 @@ nightly() {
 # и застрявшие в нём файлы (ждут повтора по 2 ч) глушили проверку часами
 watch_downloads() {
   [ -f "$SCRIPTS"/follow.py ] && run 300 python3 "$SCRIPTS"/follow.py --watch
+  # доводка, отложенная до конца закачек, и релизы, доехавшие по --watch.
+  # Делать нечего — finish.py выходит молча за доли секунды
+  [ -f "$SCRIPTS"/finish.py ] && run 9000 python3 "$SCRIPTS"/finish.py
+  return 0
 }
 
 while true; do
@@ -378,6 +384,11 @@ while true; do
       # скачанное через пульт доехало — релиз сразу «в фонотеке», а не утром
       if [ -f "$SCRIPTS"/follow.py ]; then
         step arrivals 600 python3 "$SCRIPTS"/follow.py --arrivals
+      fi
+      # и сразу ночная цепочка по свежему: альбом в своей папке, целиком, с
+      # обложкой и приведёнными именами — через минуты, а не утром
+      if [ -f "$SCRIPTS"/finish.py ]; then
+        step finish 9000 python3 "$SCRIPTS"/finish.py
       fi
       [ -n "$RUN_ID" ] && jdb run-finish "$RUN_ID" ok
       unset JANITOR_RUN_ID

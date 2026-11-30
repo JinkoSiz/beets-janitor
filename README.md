@@ -45,6 +45,14 @@ A single watcher (`nightly.sh`) runs in a loop:
   (a folder is tried as an album first, then file by file) → whatever beets
   refused is sorted out by sound (`leftovers.py`) → fresh imports are checked
   against a preview of the release they were matched to (`verify.py --new`);
+* as soon as something new is in the library, the cheap part of the nightly
+  chain runs right away (`finish.py`): names, broken-up albums, duplicates,
+  one album one copy over the whole library, artwork and muted lines for the
+  fresh tracks only. A release you just downloaded is playable as a proper
+  album within minutes, not the next morning; the owner gets a Telegram line
+  "ready to play". While other downloads are still running it waits (up to
+  30 minutes) so the chain doesn't rerun for every batch of files, and the
+  muted-line check waits for YouTube to be free;
 * decisions made in the panel are carried out between cycles (`apply_actions.py`);
 * once a day after `NIGHTLY_HOUR` the whole library goes through the chain:
 
@@ -363,6 +371,7 @@ that would leave a crippled release behind.
 | `autoresolve.py` | closes panel questions that AcoustID or the question's age settle |
 | `leftovers.py` | sorts out what beets left in `incoming`: same audio → quarantine, another version → imported alongside |
 | `follow.py` | new releases from followed artists |
+| `finish.py` | the nightly chain for fresh tracks right after a download, plus a "ready to play" notice |
 | `discography.py` | an artist's discography against your library (also used by the panel) |
 | `download.py` | Deezer → Spotify by ISRC/UPC, and the downtify queue |
 | `janitordb.py` | the shared database: runs, journal, questions, actions, quarantine, settings |
