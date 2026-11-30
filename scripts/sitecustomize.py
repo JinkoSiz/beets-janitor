@@ -127,7 +127,21 @@ def _breaker_open():
     return time.time() < _breaker_until()
 
 
+LONG_BAN = 600   # с: Retry-After длиннее — Spotify выключил приложение надолго
+
+
 def _breaker_hit(retry_after):
+    # Retry-After на часы — это не «чуть подождать»: 2026-11-30 после тысячи
+    # заявок Spotify ответил 15352 с. Ждать отказов подряд бессмысленно (любой
+    # удачный ответ между ними сбрасывал счёт, и каждый трек импорта ждал по 45 с
+    # на повторах) — отключаемся сразу на весь срок, не больше BREAKER_MAX
+    try:
+        ra = float(retry_after or 0)
+    except ValueError:
+        ra = 0.0
+    if ra >= LONG_BAN:
+        _breaker_trip(min(ra, BREAKER_MAX), "Spotify просит паузу %.0f мин" % (ra / 60))
+        return
     fails = _breaker_fails() + 1
     until = 0.0
     if fails >= BREAKER_FAILS:
@@ -205,6 +219,37 @@ def _throttle():
     _last[0] = time.monotonic()
 
 
+# Пауза хоста: MusicBrainz лежит — каждый запрос висит до таймаута (2026-11-30:
+# 83–93 с на запрос, импорт шёл по минуте на трек). После сбоя или 5xx хост
+# на HOST_PAUSE секунд «выключен»: запросы сразу отказывают, beets берёт
+# кандидатов из Spotify/Deezer, а не стоит. Состояние — в файле: каждый трек
+# импортируется отдельным процессом beet.
+HOST_PAUSE = 600
+_PAUSE_DIR = os.path.dirname(BREAKER_FILE)
+
+
+def _host_paused(host):
+    try:
+        return time.time() < float(open(os.path.join(_PAUSE_DIR, ".pause-" + host)).read().split()[0])
+    except Exception:
+        return False
+
+
+def _host_pause(host, sec, why):
+    try:
+        with open(os.path.join(_PAUSE_DIR, ".pause-" + host), "w") as f:
+            f.write("%.0f %s" % (time.time() + sec, why))
+        _log("PAUSE", host, sec, why)
+    except Exception:
+        pass
+
+
+# Deezer под нагрузкой режет домашний IP (403-страница вместо JSON), а через
+# VPN в то же время отвечает. После отказа его запросы DEEZER_VIA_PROXY секунд
+# идут через прокси (в compose api.deezer.com стоит в NO_PROXY — напрямую быстрее)
+DEEZER_VIA_PROXY = 1800
+_PROXY = os.environ.get("DEEZER_PROXY") or os.environ.get("HTTPS_PROXY") or ""
+
 try:
     import requests
     import requests.adapters as _ra
@@ -222,6 +267,33 @@ try:
         return r
 
     def _send(self, request, **kw):
+        url = request.url or ""
+        if "musicbrainz.org/ws/" in url and _host_paused("musicbrainz.org"):
+            raise requests.exceptions.ConnectionError("musicbrainz на паузе после сбоя")
+        if "api.deezer.com" in url and _PROXY:
+            if _host_paused("deezer-direct") and not kw.get("proxies"):
+                kw["proxies"] = {"http": _PROXY, "https": _PROXY}
+            else:
+                try:
+                    r = _send_inner(self, request, **kw)
+                except requests.exceptions.RequestException:
+                    r = None
+                if r is not None and r.status_code != 403:
+                    return r
+                _host_pause("deezer-direct", DEEZER_VIA_PROXY, "напрямую %s, иду через прокси"
+                            % (r.status_code if r is not None else "сбой"))
+                kw["proxies"] = {"http": _PROXY, "https": _PROXY}
+        try:
+            r = _send_inner(self, request, **kw)
+        except requests.exceptions.RequestException:
+            if "musicbrainz.org/ws/" in url:
+                _host_pause("musicbrainz.org", HOST_PAUSE, "не отвечает")
+            raise
+        if "musicbrainz.org/ws/" in url and r.status_code >= 500:
+            _host_pause("musicbrainz.org", HOST_PAUSE, "отвечает %d" % r.status_code)
+        return r
+
+    def _send_inner(self, request, **kw):
         url = request.url or ""
         spotify = "api.spotify.com" in url
         cacheable = spotify and request.method == "GET"
