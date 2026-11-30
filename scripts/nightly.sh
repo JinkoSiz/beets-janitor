@@ -192,6 +192,10 @@ process_incoming() {
   # вида "Ìîÿ øëþõà" и трек гарантированно ложится as-is
   run 1800 python3 "$SCRIPTS"/fixenc.py "$INCOMING"
 
+  # заказанное через пульт — без поиска в MusicBrainz/Spotify/Deezer: мы сами
+  # знаем, что это за трек (fastlane.py). Не узнанное — обычным импортом ниже
+  [ -f "$SCRIPTS"/fastlane.py ] && run 1800 python3 "$SCRIPTS"/fastlane.py
+
   find "$INCOMING" -mindepth 1 -maxdepth 1 -type f \( $AUDIO \) | while IFS= read -r f; do
     echo "-- single: $f"
     run "$TMO_SINGLE" beet -c "$CFG" import -q -s "$f"
@@ -338,6 +342,48 @@ nightly() {
   fi
 }
 
+after_import() {
+  # доводка свежего: Various Artists от downtify -> настоящий исполнитель,
+  # исходная дата для сортировки в плеере
+  if [ -f "$SCRIPTS"/postimport.py ]; then
+    step postimport 900 python3 "$SCRIPTS"/postimport.py
+  fi
+  # свежие импорты — сразу на сверку с превью: подмену в новой закачке
+  # лучше увидеть сегодня, а не когда до неё дойдёт ночная очередь
+  if [ -f "$SCRIPTS"/verify.py ]; then
+    step verify 1800 python3 "$SCRIPTS"/verify.py --new
+  fi
+  # скачанное через пульт доехало — релиз сразу «в фонотеке», а не утром
+  if [ -f "$SCRIPTS"/follow.py ]; then
+    step arrivals 600 python3 "$SCRIPTS"/follow.py --arrivals
+  fi
+  # и сразу ночная цепочка по свежему: альбом в своей папке, целиком, с
+  # обложкой и приведёнными именами — через минуты, а не утром
+  if [ -f "$SCRIPTS"/finish.py ]; then
+    step finish 9000 python3 "$SCRIPTS"/finish.py
+  fi
+}
+
+fast_import() {
+  # пока incoming ещё наполняется: готовые заказанные файлы — в фонотеку
+  # сразу, не дожидаясь тишины во всей папке (раньше пачка ждала, пока
+  # downtify не докачает всё, и разбиралась разом)
+  [ -f "$SCRIPTS"/fastlane.py ] || return 0
+  rm -f "$JDIR/fastlane-imported"
+  run 1800 python3 "$SCRIPTS"/fastlane.py
+  # запись в сводку пульта — только если что-то легло в фонотеку
+  [ -f "$JDIR/fastlane-imported" ] || return 0
+  rm -f "$JDIR/fastlane-imported"
+  RUN_ID=$(jdb run-start incoming)
+  JANITOR_RUN_ID=$RUN_ID
+  export JANITOR_RUN_ID
+  beat "доводка быстро импортированного"
+  after_import
+  [ -n "$RUN_ID" ] && jdb run-finish "$RUN_ID" ok
+  unset JANITOR_RUN_ID
+  return 0
+}
+
 # пока что-то качается, смотрим в очередь downtify: упавшее там сразу
 # станет «не скачалось» с причиной, а не будет висеть «качается» — в
 # incoming от такого скачивания ничего не придёт, и разбор его не увидит.
@@ -371,25 +417,7 @@ while true; do
       JANITOR_RUN_ID=$RUN_ID
       export JANITOR_RUN_ID
       step import 7200 process_incoming
-      # доводка свежего: Various Artists от downtify -> настоящий исполнитель,
-      # исходная дата для сортировки в плеере
-      if [ -f "$SCRIPTS"/postimport.py ]; then
-        step postimport 900 python3 "$SCRIPTS"/postimport.py
-      fi
-      # свежие импорты — сразу на сверку с превью: подмену в новой закачке
-      # лучше увидеть сегодня, а не когда до неё дойдёт ночная очередь
-      if [ -f "$SCRIPTS"/verify.py ]; then
-        step verify 1800 python3 "$SCRIPTS"/verify.py --new
-      fi
-      # скачанное через пульт доехало — релиз сразу «в фонотеке», а не утром
-      if [ -f "$SCRIPTS"/follow.py ]; then
-        step arrivals 600 python3 "$SCRIPTS"/follow.py --arrivals
-      fi
-      # и сразу ночная цепочка по свежему: альбом в своей папке, целиком, с
-      # обложкой и приведёнными именами — через минуты, а не утром
-      if [ -f "$SCRIPTS"/finish.py ]; then
-        step finish 9000 python3 "$SCRIPTS"/finish.py
-      fi
+      after_import
       [ -n "$RUN_ID" ] && jdb run-finish "$RUN_ID" ok
       unset JANITOR_RUN_ID
       echo "=== $(date '+%F %T') incoming done"
@@ -401,6 +429,7 @@ while true; do
   elif [ "$n" -gt 0 ]; then
     echo "=== $(date '+%F %T') incoming меняется ($cur), жду"
     beat "incoming ещё наполняется: $n файлов"
+    fast_import
     watch_downloads
   else
     watch_downloads
