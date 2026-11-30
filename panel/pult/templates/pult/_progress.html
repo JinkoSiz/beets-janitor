@@ -1,4 +1,4 @@
-{% if p %}<div class="prog{% if p.failed %} failed{% endif %}" id="prog-{{ p.id }}"{% if p.live %} hx-get="/requests/progress/{{ p.id }}" hx-trigger="every 3s [document.visibilityState === 'visible']" hx-swap="outerHTML"{% endif %}>
+{% if p %}<div class="prog{% if p.failed %} failed{% endif %}" id="prog-{{ p.id }}"{% if p.live %} data-live="{{ p.id }}"{% endif %}{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
   {% if p.steps %}<ol class="prog-steps" aria-label="Этапы">{% for s in p.steps %}<li class="{{ s.cls }}"{% if s.cls == "now" %} aria-current="step"{% endif %}>{{ s.name }}</li>{% endfor %}</ol>{% endif %}
   <div class="prog-bar" role="progressbar" aria-valuemin="0" aria-valuemax="{{ p.total }}" aria-valuenow="{{ p.have }}" aria-label="В фонотеке {{ p.have }} из {{ p.total }}"><span class="have" id="prog-have-{{ p.id }}" style="width:{{ p.have_pct }}%"></span><span class="got" id="prog-got-{{ p.id }}" style="width:{{ p.got_pct }}%"></span></div>
   <div class="prog-text">{{ p.text }}</div>

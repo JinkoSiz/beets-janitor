@@ -60,6 +60,12 @@ import env  # noqa: E402
 
 API = "https://api.deezer.com/"
 PAUSE = 0.15            # у Deezer потолок 50 запросов за 5 секунд
+# Напрямую Deezer под нагрузкой режет домашний IP: вместо JSON — страница 403
+# или молчание до таймаута (2026-11-30, пока шли 500 заявок: 6 запросов из
+# 15 сорвались, разбор дискографии шёл по минуте на релиз). Через прокси в то
+# же время — 12 из 12. Поэтому после первого сбоя повтор идёт через прокси.
+PROXY = os.environ.get("DEEZER_PROXY") or os.environ.get("HTTPS_PROXY") or ""
+TIMEOUT = 10
 LEN_SAME = 3            # секунд: одна и та же запись на разных релизах
 ISRC_SPLIT = re.compile(r"[;,/\s]+")   # в теге бывает несколько ISRC подряд
 TYPE_ORDER = {"album": 0, "ep": 1, "single": 2, "compile": 3}
@@ -155,11 +161,15 @@ def unique(items):
 # ---------------------------------------------------------------- Deezer
 def deezer(path, **params):
     """Запрос к Deezer с повтором при исчерпании квоты. None — не вышло."""
+    via = {}
     for attempt in range(4):
         try:
-            r = requests.get(API + path.lstrip("/"), params=params, timeout=30)
+            r = requests.get(API + path.lstrip("/"), params=params, timeout=TIMEOUT, **via)
             j = r.json()
         except Exception:
+            if PROXY and not via:
+                via = {"proxies": {"https": PROXY, "http": PROXY}}   # сразу, без паузы
+                continue
             time.sleep(2 * (attempt + 1))
             continue
         err = (j or {}).get("error") if isinstance(j, dict) else None

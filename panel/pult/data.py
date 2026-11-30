@@ -494,6 +494,7 @@ def releases(con, f=None):
         "SELECT r.*, a.name AS artist FROM releases r LEFT JOIN artists a ON a.id=r.artist_id "
         "WHERE %s ORDER BY r.release_date DESC, r.id DESC LIMIT 120" % where).fetchall()
     out = []
+    lib = lcon_or_none()
     for r in rows:
         c = loads(r["counts"], {}) or {}
         owner = None
@@ -510,7 +511,9 @@ def releases(con, f=None):
         out.append({"row": r, "counts": c, "status": REL_STATUS.get(r["status"], (r["status"], "")),
                     "type": TYPE_TEXT.get(r["type"], r["type"] or ""), "get": c.get("get", 0),
                     "have": c.get("have", 0) + c.get("dup", 0), "owner": owner, "alt": alt, "req": req,
-                    "prog": release_progress(con, r["id"]) if r["status"] in ACTIVE + ("in_library",) else None})
+                    "prog": release_progress(con, r["id"], lib=lib) if r["status"] in ACTIVE + ("in_library",) else None})
+    if lib is not None:
+        lib.close()
     return out
 
 
@@ -588,10 +591,15 @@ def requests_list(con, guest=None, limit=200):
         "SELECT r.*, q.guest, q.created_at, coalesce(a.deezer_name, a.name) AS artist FROM requests q "
         "JOIN releases r ON r.id=q.release_id LEFT JOIN artists a ON a.id=r.artist_id %s "
         "ORDER BY q.id DESC LIMIT %d" % (where, limit), args).fetchall()
-    return [{"row": r, "status": REL_STATUS.get(r["status"], (r["status"], "")),
-             "type": TYPE_TEXT.get(r["type"], r["type"] or ""),
-             "prog": release_progress(con, r["id"]) if r["status"] in ACTIVE + ("in_library",) else None}
-            for r in rows]
+    lib = lcon_or_none()
+    try:
+        return [{"row": r, "status": REL_STATUS.get(r["status"], (r["status"], "")),
+                 "type": TYPE_TEXT.get(r["type"], r["type"] or ""),
+                 "prog": release_progress(con, r["id"], lib=lib) if r["status"] in ACTIVE + ("in_library",) else None}
+                for r in rows]
+    finally:
+        if lib is not None:
+            lib.close()
 
 
 def busy(con):
@@ -657,39 +665,57 @@ def _tkey(s):
     return re.sub(r"\W+", "", s.casefold())
 
 
-def _arrived(rel, tracks):
-    """Какие дорожки релиза уже в фонотеке: по id Spotify (beets пишет его в
-    mb_trackid), по ISRC, иначе по названию в альбоме с тем же названием."""
-    sids = {t["sid"]: t["id"] for t in tracks if t["sid"]}
-    isrcs = {t["isrc"]: t["id"] for t in tracks if t["isrc"]}
-    out = set()
+def lcon_or_none():
     try:
-        l = lcon()
+        return lcon()
     except sqlite3.Error:
-        return out
-    try:
-        if sids:
-            for r in l.execute("SELECT mb_trackid FROM items WHERE mb_trackid IN (%s)" % ",".join("?" * len(sids)),
-                               list(sids)):
-                out.add(sids[r[0]])
-        if isrcs:
-            for r in l.execute("SELECT isrc FROM items WHERE isrc IN (%s)" % ",".join("?" * len(isrcs)), list(isrcs)):
-                out.add(isrcs[r[0]])
-        rest = [t for t in tracks if t["id"] not in out]
-        if rest:
-            names = {_tkey(r[0]) for r in l.execute("SELECT title FROM items WHERE album=?", (rel["title"],))}
-            out |= {t["id"] for t in rest if _tkey(t["title"]) in names}
-    except sqlite3.Error:
-        pass
-    finally:
-        l.close()
-    return out
+        return None
+
+
+_LIB = {"at": 0.0, "ix": None}
+LIB_TTL = 10.0        # с: фонотека меняется медленно, а опрос прогресса — раз в 3 с
+
+
+def lib_index():
+    """Что есть в фонотеке для сверки прогресса: id Spotify (beets пишет его в
+    mb_trackid), ISRC и названия по альбомам. Одна выборка на LIB_TTL секунд
+    вместо трёх полных просмотров library.db на каждый релиз: 300 релизов
+    так считались 19 с (2026-11-30)."""
+    now = time.time()
+    if _LIB["ix"] is not None and now - _LIB["at"] < LIB_TTL:
+        return _LIB["ix"]
+    ix = {"tid": set(), "isrc": set(), "album": {}}
+    l = lcon_or_none()
+    if l is not None:
+        try:
+            for tid, isrc, album, title in l.execute("SELECT mb_trackid, isrc, album, title FROM items"):
+                if tid:
+                    ix["tid"].add(tid)
+                if isrc:
+                    ix["isrc"].add(isrc)
+                ix["album"].setdefault(album or "", set()).add(_tkey(title))
+        except sqlite3.Error:
+            pass
+        finally:
+            l.close()
+    _LIB.update(at=now, ix=ix)
+    return ix
+
+
+def _arrived(rel, tracks, lib=None):
+    """Какие дорожки релиза уже в фонотеке: по id Spotify, по ISRC, иначе по
+    названию в альбоме с тем же названием."""
+    ix = lib_index()
+    names = ix["album"].get(rel["title"] or "", set())
+    return {t["id"] for t in tracks
+            if (t["sid"] and t["sid"] in ix["tid"]) or (t["isrc"] and t["isrc"] in ix["isrc"])
+            or _tkey(t["title"]) in names}
 
 
 ACTIVE = ("queued", "downloading", "failed")
 
 
-def release_progress(con, rel_id, final=False):
+def release_progress(con, rel_id, final=False, lib=None):
     """Прогресс релиза для пульта или None, если показывать нечего.
 
     final — релиз уже доведён: вернуть блок «готово» без опроса (так опрос
@@ -711,7 +737,7 @@ def release_progress(con, rel_id, final=False):
     if not tracks:
         return None
     total = len(tracks)
-    have = {t["id"] for t in tracks} if rel["status"] == "in_library" else _arrived(rel, tracks)
+    have = {t["id"] for t in tracks} if rel["status"] == "in_library" else _arrived(rel, tracks, lib)
     q = downtify_queue() if rel["status"] in ("queued", "downloading", "failed") else {}
     n = {"have": len(have), "got": 0, "now": 0, "wait": 0, "bad": 0}
     part = 0.0

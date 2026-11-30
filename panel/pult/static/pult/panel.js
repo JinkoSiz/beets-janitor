@@ -140,6 +140,20 @@
     if (d.open) keepOpen[d.id] = 1; else delete keepOpen[d.id];
   }, true);
 
+  /* ---------- прогресс: один запрос на страницу раз в 3 с ----------
+     блоки с data-live собираются в один GET /requests/progress?ids=…, ответ —
+     блоки с hx-swap-oob, htmx сам ставит каждый на место. Нет живых — нет опроса */
+  var progBusy = false;
+  setInterval(function () {
+    if (progBusy || document.visibilityState !== "visible" || !window.htmx) return;
+    var ids = Array.prototype.map.call(document.querySelectorAll(".prog[data-live]"),
+                                       function (el) { return el.dataset.live; });
+    if (!ids.length) return;
+    progBusy = true;
+    htmx.ajax("GET", "/requests/progress?ids=" + ids.slice(0, 300).join(","), {swap: "none"})
+      .then(function () { progBusy = false; }, function () { progBusy = false; });
+  }, 3000);
+
   function init(root) {
     root.querySelectorAll("details[data-keep][id]").forEach(function (d) { if (keepOpen[d.id]) d.open = true; });
     if (root.matches && root.matches("details[data-keep][id]") && keepOpen[root.id]) root.open = true;

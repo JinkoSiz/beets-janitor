@@ -577,17 +577,30 @@ def guest_delete(request):
     return _guests(request, con, "Гость %s удалён; его заявки остаются в истории" % name)
 
 
-def release_progress(request, rel_id):
-    """Блок прогресса релиза; карточка опрашивает его раз в 3 с, пока релиз в
-    работе. Адрес под /requests/, чтобы его видели и гости, — но только по
-    своим заявкам."""
+def release_progress(request):
+    """Блоки прогресса живых релизов страницы одним ответом (hx-swap-oob).
+    Страница опрашивает раз в 3 с одним запросом, а не каждый блок сам: при
+    400 релизах в работе поблочный опрос съедал процессор пульта (2026-11-30).
+    Адрес под /requests/, чтобы его видели и гости, — но только по своим заявкам."""
     con = data.jcon()
+    ids = [int(x) for x in request.GET.get("ids", "").split(",") if x.isdigit()][:300]
     guest = auth.guest_of(request)
-    if guest is not None and not con.execute("SELECT 1 FROM requests WHERE release_id=? AND guest=?",
-                                             (rel_id, guest)).fetchone():
-        raise Http404
-    p = data.release_progress(con, rel_id, final=True)
-    return render(request, "pult/_progress.html", {"p": p})
+    if guest is not None and ids:
+        mine = {r[0] for r in con.execute("SELECT release_id FROM requests WHERE guest=? AND release_id IN (%s)"
+                                          % ",".join("?" * len(ids)), [guest] + ids)}
+        ids = [i for i in ids if i in mine]
+    lib = data.lcon_or_none()
+    try:
+        parts = []
+        for i in ids:
+            p = data.release_progress(con, i, final=True, lib=lib)
+            # показывать больше нечего (релиз снова «ждёт решения» и т. п.) — блок убрать, иначе он опрашивался бы вечно
+            parts.append(render(request, "pult/_progress.html", {"p": p, "oob": True}).content.decode() if p
+                         else '<div id="prog-%d" hx-swap-oob="delete"></div>' % i)
+    finally:
+        if lib is not None:
+            lib.close()
+    return HttpResponse("".join(parts))
 
 
 def requests_view(request):
