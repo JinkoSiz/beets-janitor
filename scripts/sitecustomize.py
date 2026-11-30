@@ -13,10 +13,10 @@ import env  # noqa: E402
 socket.setdefaulttimeout(120)
 
 LOG = env.NET_LOG
-PACE_FILE = env.SPOTIFY_PACE_FILE
-BUDGET_FILE = env.SPOTIFY_BUDGET_FILE
 CACHE_DB = env.SPOTIFY_CACHE_DB
-BREAKER_FILE = env.SPOTIFY_BREAKER_FILE
+# Состояние Spotify — у каждой роли (ключа) своё, см. env.py. Роль запроса —
+# заголовок env.SPOTIFY_ROLE_HEADER (его ставит download.py), без него — lib.
+ROLE_HEADER = env.SPOTIFY_ROLE_HEADER
 BREAKER_FAILS = 5
 BREAKER_MAX = 6 * 3600
 PREMIUM_PAUSE = 3600
@@ -101,36 +101,41 @@ def _cache_put(url, status, body):
 # the app»: приложение в Development mode Spotify пускает, только пока у его
 # владельца оплачен Premium. Это не на минуты, поэтому отключаемся сразу и на
 # час, а причина пишется в файл третьим полем — её показывает пульт.
-def _breaker_until():
+def _tag(role):
+    """Пометка роли в net.log: строки ключа загрузки кончаются на [dl]."""
+    return " [dl]" if role == "dl" else ""
+
+
+def _breaker_until(role):
     try:
-        return float(open(BREAKER_FILE).read().split()[0])
+        return float(open(env.spotify_file("breaker", role)).read().split()[0])
     except Exception:
         return 0.0
 
 
-def _breaker_fails():
+def _breaker_fails(role):
     try:
-        return int(open(BREAKER_FILE).read().split()[1])
+        return int(open(env.spotify_file("breaker", role)).read().split()[1])
     except Exception:
         return 0
 
 
-def _breaker_set(until, fails, why=""):
+def _breaker_set(role, until, fails, why=""):
     try:
-        with open(BREAKER_FILE, "w") as f:
+        with open(env.spotify_file("breaker", role), "w") as f:
             f.write(("%.0f %d %s" % (until, fails, why)).rstrip())
     except Exception:
         pass
 
 
-def _breaker_open():
-    return time.time() < _breaker_until()
+def _breaker_open(role):
+    return time.time() < _breaker_until(role)
 
 
 LONG_BAN = 600   # с: Retry-After длиннее — Spotify выключил приложение надолго
 
 
-def _breaker_hit(retry_after):
+def _breaker_hit(role, retry_after):
     # Retry-After на часы — это не «чуть подождать»: 2026-11-30 после тысячи
     # заявок Spotify ответил 15352 с. Ждать отказов подряд бессмысленно (любой
     # удачный ответ между ними сбрасывал счёт, и каждый трек импорта ждал по 45 с
@@ -140,63 +145,70 @@ def _breaker_hit(retry_after):
     except ValueError:
         ra = 0.0
     if ra >= LONG_BAN:
-        _breaker_trip(min(ra, BREAKER_MAX), "Spotify просит паузу %.0f мин" % (ra / 60))
+        _breaker_trip(role, min(ra, BREAKER_MAX), "Spotify просит паузу %.0f мин" % (ra / 60))
         return
-    fails = _breaker_fails() + 1
+    fails = _breaker_fails(role) + 1
     until = 0.0
     if fails >= BREAKER_FAILS:
         wait = min(float(retry_after or 1800), BREAKER_MAX)
         until = time.time() + wait
-        _log("BREAKER", "spotify отключён", wait, "после %d отказов подряд" % fails)
+        _log("BREAKER", "spotify отключён", wait, "после %d отказов подряд%s" % (fails, _tag(role)))
         fails = 0
-    _breaker_set(until, fails)
+    _breaker_set(role, until, fails)
 
 
-def _breaker_trip(wait, why):
-    _log("BREAKER", "spotify отключён", wait, why)
-    _breaker_set(time.time() + wait, 0, why)
+def _breaker_trip(role, wait, why):
+    _log("BREAKER", "spotify отключён", wait, why + _tag(role))
+    _breaker_set(role, time.time() + wait, 0, why)
 
 
-def _breaker_ok():
-    if _breaker_fails() or _breaker_until():
-        _breaker_set(0.0, 0)
+def _breaker_ok(role):
+    if _breaker_fails(role) or _breaker_until(role):
+        _breaker_set(role, 0.0, 0)
 
 
-def _read_pace():
+def _read_pace(role):
     try:
-        return float(open(PACE_FILE).read().strip())
+        return float(open(env.spotify_file("pace", role)).read().strip())
     except Exception:
         return PACE_MIN
 
 
-_pace = [_read_pace()]
-_last = [0.0]
+_pace = {}    # роль -> пауза между запросами, с
+_last = {}    # роль -> когда ушёл последний запрос (monotonic)
 
 
-def _save_pace():
+def _pace_of(role):
+    if role not in _pace:
+        _pace[role] = _read_pace(role)
+    return _pace[role]
+
+
+def _save_pace(role):
     try:
-        with open(PACE_FILE, "w") as f:
-            f.write("%.2f" % _pace[0])
+        with open(env.spotify_file("pace", role), "w") as f:
+            f.write("%.2f" % _pace[role])
     except Exception:
         pass
 
 
-def _slower():
-    _pace[0] = min(_pace[0] * 1.5, PACE_MAX)
-    _save_pace()
+def _slower(role):
+    _pace[role] = min(_pace_of(role) * 1.5, PACE_MAX)
+    _save_pace(role)
 
 
-def _faster():
-    if _pace[0] > PACE_MIN:
-        _pace[0] = max(PACE_MIN, _pace[0] - PACE_STEP)
-        _save_pace()
+def _faster(role):
+    if _pace_of(role) > PACE_MIN:
+        _pace[role] = max(PACE_MIN, _pace[role] - PACE_STEP)
+        _save_pace(role)
 
 
-def _budget_ok():
+def _budget_ok(role):
     today = datetime.date.today().isoformat()
     day, used = today, 0
+    budget_file = env.spotify_file("budget", role)
     try:
-        day, raw = open(BUDGET_FILE).read().split()
+        day, raw = open(budget_file).read().split()
         used = int(raw)
     except Exception:
         pass
@@ -205,18 +217,18 @@ def _budget_ok():
     if used >= SPOTIFY_DAILY:
         return False
     try:
-        with open(BUDGET_FILE, "w") as f:
+        with open(budget_file, "w") as f:
             f.write("%s %d" % (today, used + 1))
     except Exception:
         pass
     return True
 
 
-def _throttle():
-    wait = _pace[0] - (time.monotonic() - _last[0])
+def _throttle(role):
+    wait = _pace_of(role) - (time.monotonic() - _last.get(role, 0.0))
     if wait > 0:
         _orig_sleep(wait)
-    _last[0] = time.monotonic()
+    _last[role] = time.monotonic()
 
 
 # Пауза хоста: MusicBrainz лежит — каждый запрос висит до таймаута (2026-11-30:
@@ -225,7 +237,7 @@ def _throttle():
 # кандидатов из Spotify/Deezer, а не стоит. Состояние — в файле: каждый трек
 # импортируется отдельным процессом beet.
 HOST_PAUSE = 600
-_PAUSE_DIR = os.path.dirname(BREAKER_FILE)
+_PAUSE_DIR = env.CONFIG_DIR
 
 
 def _host_paused(host):
@@ -297,23 +309,26 @@ try:
         url = request.url or ""
         spotify = "api.spotify.com" in url
         cacheable = spotify and request.method == "GET"
+        role = "lib"
+        if spotify:
+            try:
+                role = request.headers.pop(ROLE_HEADER, None) or "lib"
+            except Exception:
+                pass
+            if role not in env.SPOTIFY_ROLES:
+                role = "lib"
 
         if cacheable:
             hit = _cache_get(url)
             if hit:
                 return _make_response(request, hit[0], hit[1])
-        if spotify and _breaker_open():
+        if spotify and _breaker_open(role):
             raise requests.exceptions.ConnectionError("spotify на паузе после отказов")
-        if cacheable:
-            if not _budget_ok():
-                _log("BUDGET", url, 0, "суточный лимит %d исчерпан" % SPOTIFY_DAILY)
+        if spotify:
+            if not _budget_ok(role):
+                _log("BUDGET", url, 0, "суточный лимит %d исчерпан%s" % (SPOTIFY_DAILY, _tag(role)))
                 raise requests.exceptions.ConnectionError("spotify daily budget exhausted")
-            _throttle()
-        elif spotify:
-            if not _budget_ok():
-                _log("BUDGET", url, 0, "суточный лимит исчерпан")
-                raise requests.exceptions.ConnectionError("spotify daily budget exhausted")
-            _throttle()
+            _throttle(role)
 
         if not kw.get("timeout"):
             kw["timeout"] = (30, 120)
@@ -330,15 +345,15 @@ try:
         d = time.time() - t
         if spotify:
             if getattr(r, "status_code", 0) == 429:
-                _slower()
-                _breaker_hit(r.headers.get("Retry-After"))
-                _log("429", url, d, "пауза -> %.2fs" % _pace[0])
+                _slower(role)
+                _breaker_hit(role, r.headers.get("Retry-After"))
+                _log("429", url, d, "пауза -> %.2fs%s" % (_pace[role], _tag(role)))
             elif r.status_code == 403 and b"premium" in (r.content or b"").lower():
-                _log("403", url, d, "у владельца приложения нет Premium")
-                _breaker_trip(PREMIUM_PAUSE, "нет Premium у владельца приложения")
+                _log("403", url, d, "у владельца приложения нет Premium" + _tag(role))
+                _breaker_trip(role, PREMIUM_PAUSE, "нет Premium у владельца приложения")
             else:
-                _faster()
-                _breaker_ok()
+                _faster(role)
+                _breaker_ok(role)
                 if cacheable and r.status_code in (200, 404):
                     try:
                         _cache_put(url, r.status_code, r.content)

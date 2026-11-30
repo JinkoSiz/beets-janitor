@@ -64,6 +64,7 @@ SPOTIFY_DOWN = "Spotify API не отвечает"   # по этому нача�
 
 # ---------------------------------------------------------------- Spotify
 _token = {"value": None, "until": 0}
+ROLE = env.spotify_dl_role()   # dl — свой ключ, бюджет и предохранитель (env.py)
 
 
 class SpotifyUnavailable(RuntimeError):
@@ -74,9 +75,10 @@ class SpotifyUnavailable(RuntimeError):
 
 
 def spotify_paused():
-    """Открыт предохранитель sitecustomize — почему; закрыт — пустая строка."""
+    """Открыт предохранитель sitecustomize у ключа загрузки — почему; закрыт —
+    пустая строка."""
     try:
-        until, _fails, *why = open(env.SPOTIFY_BREAKER_FILE).read().split()
+        until, _fails, *why = open(env.spotify_file("breaker", ROLE)).read().split()
         if time.time() < float(until):
             return " ".join(why) or "пауза после отказов"
     except Exception:
@@ -137,7 +139,12 @@ def note_youtube_paused(con, tracks):
 
 
 def credentials():
-    """Ключи Spotify: из окружения, а если там нет — из конфига beets."""
+    """Ключи Spotify: свой ключ загрузки (env.spotify_dl_key), а без него —
+    ключ фонотеки из окружения или конфига beets."""
+    if ROLE == "dl":
+        cid, secret = env.spotify_dl_key()
+        if cid:
+            return cid, secret
     cid, secret = os.environ.get("SPOTIFY_CLIENT_ID"), os.environ.get("SPOTIFY_CLIENT_SECRET")
     if cid and secret:
         return cid, secret
@@ -171,7 +178,7 @@ def spotify(path, **params):
     ответ значит, что Spotify не ответил вовсе, и это SpotifyUnavailable."""
     try:
         r = requests.get("https://api.spotify.com/v1/" + path, params=params,
-                         headers={"Authorization": "Bearer " + token()}, timeout=30)
+                         headers={"Authorization": "Bearer " + token(), env.SPOTIFY_ROLE_HEADER: ROLE}, timeout=30)
     except requests.exceptions.RequestException as e:
         # в том числе открытый предохранитель sitecustomize
         raise SpotifyUnavailable(spotify_paused() or str(e)[:80])

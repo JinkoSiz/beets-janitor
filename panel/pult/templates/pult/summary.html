@@ -52,18 +52,20 @@
     </div>
 
     <div style="display:flex;flex-direction:column;gap:18px;min-width:0">
+      {% for sp in s.spotify %}
       <div class="panel budget">
-        <div class="section-head"><h2>Spotify за сутки</h2>{% if s.spotify.breaker %}<span class="pill bad">пауза до {{ s.spotify.breaker_until|hm }}</span>{% else %}<span class="pill ok">предохранитель выключен</span>{% endif %}</div>
+        <div class="section-head"><h2>Spotify за сутки{% if s.spotify|length > 1 %} · {{ sp.name }}{% endif %}</h2>{% if sp.breaker %}<span class="pill bad">пауза до {{ sp.breaker_until|hm }}</span>{% else %}<span class="pill ok">предохранитель выключен</span>{% endif %}</div>
         <div>
-          <div class="section-head" style="margin-bottom:6px"><span class="num"><b>{{ s.spotify.used|num }}</b> из {{ s.spotify.daily|num }} запросов</span><span class="faint num">{{ s.spotify.pct }}%</span></div>
-          <div class="bar" role="img" aria-label="Потрачено {{ s.spotify.used }} из {{ s.spotify.daily }}"><i style="width:{{ s.spotify.pct|unlocalize }}%"></i></div>
+          <div class="section-head" style="margin-bottom:6px"><span class="num"><b>{{ sp.used|num }}</b> из {{ sp.daily|num }} запросов</span><span class="faint num">{{ sp.pct }}%</span></div>
+          <div class="bar" role="img" aria-label="Потрачено {{ sp.used }} из {{ sp.daily }}"><i style="width:{{ sp.pct|unlocalize }}%"></i></div>
         </div>
         <dl class="kv">
-          <dt>пауза между запросами</dt><dd>{{ s.spotify.pace }} с</dd>
-          <dt>отказов 429 сегодня</dt><dd>{{ s.spotify.r429 }}</dd>
-          {% if s.spotify.breaker and s.spotify.breaker_why %}<dt>почему пауза</dt><dd>{{ s.spotify.breaker_why }}</dd>{% endif %}
+          <dt>пауза между запросами</dt><dd>{{ sp.pace }} с</dd>
+          <dt>отказов 429 сегодня</dt><dd>{{ sp.r429 }}</dd>
+          {% if sp.breaker and sp.breaker_why %}<dt>почему пауза</dt><dd>{{ sp.breaker_why }}</dd>{% endif %}
         </dl>
       </div>
+      {% endfor %}
 
       <div class="panel">
         <div class="section-head panel-pad" style="padding-bottom:10px"><h2>Последние импорты</h2><a href="/journal/" style="font-size:12.5px">весь журнал</a></div>

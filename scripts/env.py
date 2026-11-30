@@ -78,6 +78,50 @@ SPOTIFY_BREAKER_FILE = os.path.join(CONFIG_DIR, ".spotify-breaker")
 SPOTIFY_CACHE_DB = os.path.join(CONFIG_DIR, "spotify-cache.db")
 SPOTIFY_DAILY = int(os.environ.get("SPOTIFY_DAILY", "2500"))
 
+# Два ключа Spotify — две роли (2026-11-30, после бана на 4 часа: тысяча
+# заявок разом выжгла единственный ключ, и встал импорт всей фонотеки).
+#   lib — «Фонотека»: плагин spotify в beets при импорте, retry.py;
+#         ключ в конфиге beets, файлы выше;
+#   dl  — «Загрузка»: download.py, поиск треков заявок перед отправкой в
+#         downtify; ключ в SPOTIFY_DL_KEY_FILE (строки KEY=VALUE, как .env)
+#         или в окружении, файлы .spotify-dl-*.
+# У каждой роли свой бюджет, темп и предохранитель: бан одной не трогает
+# другую. Кэш ответов общий — ответ не зависит от ключа. Нет ключа загрузки —
+# download.py работает на ключе фонотеки и делит с ней всё, как раньше.
+SPOTIFY_DL_KEY_FILE = os.path.join(CONFIG_DIR, ".spotify-download-key")
+SPOTIFY_ROLE_HEADER = "X-Janitor-Spotify"   # download.py метит им запросы, sitecustomize снимает
+SPOTIFY_ROLES = {"lib": "Фонотека", "dl": "Загрузка"}
+
+
+def spotify_file(kind, role="lib"):
+    """Файл состояния роли: kind — budget, pace или breaker."""
+    return os.path.join(CONFIG_DIR, ".spotify-%s%s" % ("dl-" if role == "dl" else "", kind))
+
+
+def spotify_dl_key():
+    """(client_id, secret) роли «Загрузка» или (None, None)."""
+    cid, secret = os.environ.get("SPOTIFY_DL_CLIENT_ID"), os.environ.get("SPOTIFY_DL_CLIENT_SECRET")
+    if cid and secret:
+        return cid, secret
+    kv = {}
+    try:
+        with open(SPOTIFY_DL_KEY_FILE, encoding="utf-8") as f:
+            for line in f:
+                k, _, v = line.strip().partition("=")
+                kv[k.strip()] = v.strip().strip("\"'")
+    except OSError:
+        return None, None
+    cid, secret = kv.get("SPOTIFY_DL_CLIENT_ID"), kv.get("SPOTIFY_DL_CLIENT_SECRET")
+    return (cid, secret) if cid and secret else (None, None)
+
+
+def spotify_dl_role():
+    """Роль, под которой ходит загрузка: dl, если у неё свой ключ, иначе lib.
+    Пульту хватает, что файл есть: читать ключ ему незачем (и права 600)."""
+    if os.environ.get("SPOTIFY_DL_CLIENT_ID") or os.path.exists(SPOTIFY_DL_KEY_FILE):
+        return "dl"
+    return "lib"
+
 # Пауза закачек YouTube: follow.py включает её, когда downtify ловит пачку
 # 403 или «подтвердите, что не бот», а download.py и follow.py на время
 # паузы ничего в downtify не шлют. Формат — JSON, см. download.youtube_paused.

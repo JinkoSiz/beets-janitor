@@ -217,18 +217,19 @@ def read_first(path, default=""):
         return default
 
 
-def spotify_state():
+def spotify_state(role="lib"):
+    """Бюджет, темп и предохранитель одного ключа (роли, см. env.py)."""
     today = datetime.date.today().isoformat()
     used = 0
-    parts = read_first(env.SPOTIFY_BUDGET_FILE).split()
+    parts = read_first(env.spotify_file("budget", role)).split()
     if len(parts) == 2 and parts[0] == today and parts[1].isdigit():
         used = int(parts[1])
     try:
-        pace = float(read_first(env.SPOTIFY_PACE_FILE, "0.5"))
+        pace = float(read_first(env.spotify_file("pace", role), "0.5"))
     except ValueError:
         pace = 0.5
     # «до когда, отказов подряд, почему» — причина есть, если отключились сразу
-    breaker = read_first(env.SPOTIFY_BREAKER_FILE, "0").split() or ["0"]
+    breaker = read_first(env.spotify_file("breaker", role), "0").split() or ["0"]
     try:
         until = float(breaker[0])
     except ValueError:
@@ -239,12 +240,13 @@ def spotify_state():
             f.seek(0, 2)
             f.seek(max(0, f.tell() - 300000))
             for line in f.read().decode("utf-8", "replace").splitlines():
-                if line.startswith(today) and " 429 " in line:
+                # строки ключа загрузки помечены [dl] (sitecustomize._tag)
+                if line.startswith(today) and " 429 " in line and (line.endswith("[dl]") == (role == "dl")):
                     r429 += 1
     except OSError:
         pass
     daily = env.SPOTIFY_DAILY
-    return {"used": used, "daily": daily, "pct": round(100.0 * used / daily, 1) if daily else 0,
+    return {"role": role, "name": env.SPOTIFY_ROLES.get(role, role), "used": used, "daily": daily, "pct": round(100.0 * used / daily, 1) if daily else 0,
             "pace": pace, "breaker": until > time.time(),
             "breaker_until": datetime.datetime.fromtimestamp(until) if until > time.time() else None,
             "breaker_why": " ".join(breaker[2:]), "r429": r429}
@@ -303,7 +305,8 @@ def summary():
             "new_names": ", ".join(sorted({r["name"] or "?" for r in new_rel})),
             "expiring": expiring(con),
             "lib": lib, "art_pct": art_pct, "music_bytes": int(music) if music and str(music).isdigit() else None,
-            "spotify": spotify_state(), "imports": recent_imports(con),
+            # ключ загрузки показываем, только когда он свой
+            "spotify": [spotify_state(r) for r in ["lib"] + (["dl"] if env.spotify_dl_role() == "dl" else [])], "imports": recent_imports(con),
             "checked": con.execute("SELECT count(*) FROM checks").fetchone()[0],
         }
     finally:
@@ -486,9 +489,10 @@ SPOTIFY_WAIT = "Spotify API не отвечает"   # начало пометк
 
 
 def spotify_until():
-    """До скольки Spotify на паузе (ЧЧ:ММ) или пусто."""
+    """До скольки ключ загрузки Spotify на паузе (ЧЧ:ММ) или пусто: заявки
+    ждут именно его (download.py)."""
     try:
-        until = float(open(env.SPOTIFY_BREAKER_FILE).read().split()[0])
+        until = float(open(env.spotify_file("breaker", env.spotify_dl_role())).read().split()[0])
         if until > time.time():
             return time.strftime("%H:%M", time.localtime(until))
     except Exception:
