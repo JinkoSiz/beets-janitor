@@ -36,6 +36,7 @@ urlpatterns = [
     path("discography/track/<int:tid>", views.disco_track, name="disco_track"),
 
     path("requests/", views.requests_view, name="requests"),
+    path("requests/progress/<int:rel_id>", views.release_progress, name="release_progress"),
     path("guests/", views.guests_view, name="guests"),
     path("guests/add", views.guest_add, name="guest_add"),
     path("guests/reset", views.guest_reset, name="guest_reset"),

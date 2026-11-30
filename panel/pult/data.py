@@ -509,7 +509,8 @@ def releases(con, f=None):
         req = [g for g, in con.execute("SELECT DISTINCT guest FROM requests WHERE release_id=?", (r["id"],))]
         out.append({"row": r, "counts": c, "status": REL_STATUS.get(r["status"], (r["status"], "")),
                     "type": TYPE_TEXT.get(r["type"], r["type"] or ""), "get": c.get("get", 0),
-                    "have": c.get("have", 0) + c.get("dup", 0), "owner": owner, "alt": alt, "req": req})
+                    "have": c.get("have", 0) + c.get("dup", 0), "owner": owner, "alt": alt, "req": req,
+                    "prog": release_progress(con, r["id"]) if r["status"] in ACTIVE + ("in_library",) else None})
     return out
 
 
@@ -588,12 +589,202 @@ def requests_list(con, guest=None, limit=200):
         "JOIN releases r ON r.id=q.release_id LEFT JOIN artists a ON a.id=r.artist_id %s "
         "ORDER BY q.id DESC LIMIT %d" % (where, limit), args).fetchall()
     return [{"row": r, "status": REL_STATUS.get(r["status"], (r["status"], "")),
-             "type": TYPE_TEXT.get(r["type"], r["type"] or "")} for r in rows]
+             "type": TYPE_TEXT.get(r["type"], r["type"] or ""),
+             "prog": release_progress(con, r["id"]) if r["status"] in ACTIVE + ("in_library",) else None}
+            for r in rows]
 
 
 def busy(con):
-    """Что-то в очереди или качается — страницам со статусами стоит обновляться самим."""
+    """Что-то в очереди, качается или доводится — страницам со статусами стоит
+    обновляться самим (пилюли и кнопки; прогресс у карточек — свой, чаще)."""
+    if loads(jdb.meta_get(con, "finish_pending"), []):
+        return True
     return con.execute("SELECT 1 FROM releases WHERE status IN ('queued', 'downloading') LIMIT 1").fetchone() is not None
+
+
+# ---------------------------------------------------------------- прогресс скачивания
+# Сколько дорожек релиза уже в фонотеке и что с остальными. Источники: очередь
+# downtify (статус и процент у каждой песни; живёт в его памяти), library.db
+# (доехало ли) и finish_pending (идёт доводка, finish.py). Карточки с этим
+# блоком опрашивают /requests/progress/<id> раз в 3 с, пока релиз в работе.
+STAGES = ("в очереди", "качается", "разбор", "доводка", "в плеере")
+_QUEUE = {"at": 0.0, "q": None}
+QUEUE_TTL = 2.0       # с: десяток карточек на странице — один запрос к downtify
+
+
+def downtify_queue():
+    """{id песни: (статус, процент, сообщение)}; None — downtify не ответил."""
+    now = time.time()
+    if now - _QUEUE["at"] < QUEUE_TTL:
+        return _QUEUE["q"]
+    import urllib.request
+    q = None
+    try:
+        # прокси контейнера для внешних адресов; downtify — сосед по сети
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(env.DOWNTIFY_URL + "/api/queue", timeout=5) as r:
+            raw = json.loads(r.read())
+        q = {}
+        for i in raw if isinstance(raw, list) else []:
+            sid = (i.get("song") or {}).get("song_id")
+            if sid:   # у повторённой песни записей несколько — последняя главная
+                q[sid] = (str(i.get("status") or ""), int(i.get("progress") or 0), str(i.get("message") or ""))
+    except Exception:
+        q = None
+    _QUEUE.update(at=now, q=q)
+    return q
+
+
+def fetch_reason(msg):
+    """Сообщение downtify — коротко и по-русски (как follow.fetch_error)."""
+    if re.search(r"HTTP Error 403", msg):
+        return "YouTube режет закачки (403), повторю"
+    if re.search(r"not a bot|sign in to confirm(?! your age)", msg, re.I):
+        return "YouTube просит подтвердить, что не бот, повторю"
+    if re.search(r"confirm your age|inappropriate for some users", msg, re.I):
+        return "на YouTube только после входа (18+)"
+    if re.search(r"could not find a youtube match", msg, re.I):
+        return "не нашлось на YouTube"
+    m = re.sub(r"^(error:\s*)+", "", msg.strip(), flags=re.I)
+    return "downtify: %s" % (m[:80] or "ошибка")
+
+
+def _tkey(s):
+    """Название для сверки: без регистра и хвоста « - …» (так Spotify пишет то,
+    что у Deezer в скобках), без скобок."""
+    s = re.sub(r"\s+-\s+.*$", "", str(s or ""))
+    s = re.sub(r"[\(\[].*?[\)\]]", "", s)
+    return re.sub(r"\W+", "", s.casefold())
+
+
+def _arrived(rel, tracks):
+    """Какие дорожки релиза уже в фонотеке: по id Spotify (beets пишет его в
+    mb_trackid), по ISRC, иначе по названию в альбоме с тем же названием."""
+    sids = {t["sid"]: t["id"] for t in tracks if t["sid"]}
+    isrcs = {t["isrc"]: t["id"] for t in tracks if t["isrc"]}
+    out = set()
+    try:
+        l = lcon()
+    except sqlite3.Error:
+        return out
+    try:
+        if sids:
+            for r in l.execute("SELECT mb_trackid FROM items WHERE mb_trackid IN (%s)" % ",".join("?" * len(sids)),
+                               list(sids)):
+                out.add(sids[r[0]])
+        if isrcs:
+            for r in l.execute("SELECT isrc FROM items WHERE isrc IN (%s)" % ",".join("?" * len(isrcs)), list(isrcs)):
+                out.add(isrcs[r[0]])
+        rest = [t for t in tracks if t["id"] not in out]
+        if rest:
+            names = {_tkey(r[0]) for r in l.execute("SELECT title FROM items WHERE album=?", (rel["title"],))}
+            out |= {t["id"] for t in rest if _tkey(t["title"]) in names}
+    except sqlite3.Error:
+        pass
+    finally:
+        l.close()
+    return out
+
+
+ACTIVE = ("queued", "downloading", "failed")
+
+
+def release_progress(con, rel_id, final=False):
+    """Прогресс релиза для пульта или None, если показывать нечего.
+
+    final — релиз уже доведён: вернуть блок «готово» без опроса (так опрос
+    карточки сам и заканчивается); на странице такой блок не нужен."""
+    rel = con.execute("SELECT * FROM releases WHERE id=?", (rel_id,)).fetchone()
+    if rel is None:
+        return None
+    finishing = rel["status"] == "in_library" and rel_id in (
+        loads(jdb.meta_get(con, "finish_pending"), []) or [])
+    if rel["status"] not in ACTIVE and not finishing and not (final and rel["status"] == "in_library"):
+        return None
+    tracks = []
+    for t in con.execute("SELECT * FROM release_tracks WHERE release_id=? ORDER BY id", (rel_id,)):
+        if not (t["decision"] == "get" if t["decision"] else t["verdict"] == "get"):
+            continue   # было в фонотеке ещё до скачивания или решено не качать
+        info = loads(t["info"], {}) or {}
+        tracks.append({"id": t["id"], "title": t["title"], "isrc": t["isrc"],
+                       "sid": info.get("spotify_id") or info.get("youtube_id"), "info": info})
+    if not tracks:
+        return None
+    total = len(tracks)
+    have = {t["id"] for t in tracks} if rel["status"] == "in_library" else _arrived(rel, tracks)
+    q = downtify_queue() if rel["status"] in ("queued", "downloading", "failed") else {}
+    n = {"have": len(have), "got": 0, "now": 0, "wait": 0, "bad": 0}
+    part = 0.0
+    rows = []
+    for t in tracks:
+        st = (q or {}).get(t["sid"] or "")
+        info = t["info"]
+        if t["id"] in have:
+            s, cls = "в фонотеке", "ok"
+        elif st and st[0] == "downloading":
+            s, cls = "качается %d%%" % st[1], "info"
+            n["now"] += 1
+            part += st[1] / 100.0
+        elif st and st[0] == "done":
+            s, cls = "скачан, ждёт разбора", "info"
+            n["got"] += 1
+        elif st and st[0] == "queued":
+            s, cls = "в очереди downtify", ""
+            n["wait"] += 1
+        elif st and st[0] == "error":
+            s, cls = fetch_reason(st[2]), "bad"
+            n["bad"] += 1
+        elif info.get("fetch_note"):
+            s, cls = info["fetch_note"], "bad"
+            n["bad"] += 1
+        elif not t["sid"]:
+            s, cls = "нет в Spotify", "bad"
+            n["bad"] += 1
+        elif rel["status"] == "queued":
+            s, cls = "ждёт отправки", ""
+            n["wait"] += 1
+        elif q is None:
+            s, cls = "downtify не отвечает", "warn"
+        else:
+            s, cls = "ждёт", ""
+            n["wait"] += 1
+        rows.append({"title": t["title"], "state": s, "cls": cls})
+
+    st = rel["status"]
+    if st == "queued":
+        stage = 0
+    elif st == "downloading":
+        # всё скачано (или уже в фонотеке) — дело за разбором incoming и отметкой сторожа
+        stage = 2 if not n["now"] and not n["wait"] and (n["got"] or n["have"] == total) else 1
+    elif finishing:
+        stage = 3
+    elif st == "in_library":
+        stage = 4
+    else:
+        stage = None   # не скачалось: этапов нет, причина — в пометке релиза
+    steps = [{"name": name, "cls": "done" if stage is not None and i < stage else
+              ("now" if i == stage else "")} for i, name in enumerate(STAGES)] if stage is not None else []
+
+    if stage == 4:
+        text = "готово, можно слушать"
+    elif stage == 3:
+        text = "все %d в фонотеке; раскладываю по папке альбома, обложки, имена — пара минут" % total
+    else:
+        bits = ["в фонотеке %d из %d" % (n["have"], total)]
+        if n["got"]:
+            bits.append("скачано, ждёт разбора %d" % n["got"])
+        if n["now"]:
+            bits.append("качается %d" % n["now"])
+        if n["wait"]:
+            bits.append("в очереди %d" % n["wait"])
+        if n["bad"] and st != "failed":
+            bits.append("не скачалось %d" % n["bad"])
+        text = " · ".join(bits)
+    pct = lambda v: round(100.0 * v / total, 1)
+    return {"id": rel_id, "steps": steps, "text": text, "total": total, "have": n["have"],
+            "have_pct": pct(n["have"]), "got_pct": pct(n["got"] + part),
+            "tracks": rows if stage != 4 and total > 1 or any(r["cls"] == "bad" for r in rows) else [],
+            "live": st in ("queued", "downloading") or finishing, "failed": st == "failed"}
 
 
 def release_counts(con):

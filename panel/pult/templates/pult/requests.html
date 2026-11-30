@@ -6,7 +6,7 @@
     <div>
       <h1>{% if guest %}Мои заявки{% else %}Заявки гостей{% endif %}</h1>
       {% if guest %}
-      <p>Что ты скачал через «Дискографию». Релиз сначала встаёт в очередь, потом качается и через несколько минут появляется в фонотеке. В день можно качать до {{ limit }} исполнителей, релизов у каждого — сколько угодно; сегодня — {{ today }} из {{ limit }}, новый день начинается в полночь.</p>
+      <p>Что ты скачал через «Дискографию». Релиз встаёт в очередь, качается, разбирается и доводится (папка альбома, обложки, имена) — всё это видно прямо здесь, страница обновляется сама. В день можно качать до {{ limit }} исполнителей, релизов у каждого — сколько угодно; сегодня — {{ today }} из {{ limit }}, новый день начинается в полночь.</p>
       {% else %}
       <p>Что гости скачали через «Дискографию». Качается сразу, как и у тебя; не скачавшееся — в «Новинках» с пометкой «заявка». Завести, отключить гостя или выдать новый пароль — в <a href="/guests/">«Гостях»</a>.{% if only %} Показаны заявки {{ only }} — <a href="/requests/">все</a>.{% endif %}</p>
       {% endif %}
@@ -22,7 +22,7 @@
           <td><b>{{ r.title }}</b><span class="sub">{{ r.artist }} · {{ x.type }}{% if r.release_date %} · {{ r.release_date|slice:":4" }}{% endif %}{% if r.tracks_total %} · {{ r.tracks_total }} {{ r.tracks_total|plural:"трек,трека,треков" }}{% endif %}</span></td>
           {% if not guest %}<td>{{ r.guest }}</td>{% endif %}
           <td class="mono">{{ r.created_at|when }}</td>
-          <td><span class="pill {{ x.status.1 }}">{{ x.status.0 }}</span>{% if r.status == 'failed' and r.note %}<span class="sub">{{ r.note }}</span>{% endif %}</td>
+          <td class="prog-cell"><span class="pill {{ x.status.1 }}">{{ x.status.0 }}</span>{% if r.status == 'failed' and r.note %}<span class="sub">{{ r.note }}</span>{% endif %}{% if x.prog %}{% include "pult/_progress.html" with p=x.prog %}{% endif %}</td>
         </tr>
         {% endwith %}{% endfor %}
       </tbody>

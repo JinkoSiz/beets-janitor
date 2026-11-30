@@ -223,7 +223,7 @@ def releases(request):
     con = data.jcon()
     counts = data.release_counts(con)
     return render(request, "pult/releases.html", {
-        "f": f, "rels": data.releases(con, f), "counts": counts, "live": counts["work"] > 0,
+        "f": f, "rels": data.releases(con, f), "counts": counts, "live": data.busy(con),
         "auto": jdb.setting(con, "auto_download") == "1",
         "artists_n": con.execute("SELECT count(*) FROM artists WHERE follow=1 AND excluded=0 AND deezer_id IS NOT NULL").fetchone()[0]})
 
@@ -575,6 +575,19 @@ def guest_delete(request):
     name = request.POST.get("name", "")
     con.execute("DELETE FROM guests WHERE name=?", (name,))
     return _guests(request, con, "Гость %s удалён; его заявки остаются в истории" % name)
+
+
+def release_progress(request, rel_id):
+    """Блок прогресса релиза; карточка опрашивает его раз в 3 с, пока релиз в
+    работе. Адрес под /requests/, чтобы его видели и гости, — но только по
+    своим заявкам."""
+    con = data.jcon()
+    guest = auth.guest_of(request)
+    if guest is not None and not con.execute("SELECT 1 FROM requests WHERE release_id=? AND guest=?",
+                                             (rel_id, guest)).fetchone():
+        raise Http404
+    p = data.release_progress(con, rel_id, final=True)
+    return render(request, "pult/_progress.html", {"p": p})
 
 
 def requests_view(request):

@@ -130,7 +130,19 @@
     if (x) { var box = x.closest(".confirm"); if (box) box.classList.remove("show"); }
   });
 
+  /* ---------- прогресс: раскрытый список дорожек переживает обновление ----------
+     блок прогресса перерисовывается раз в 3 с, а вся страница — раз в 15 с;
+     без этого <details> каждый раз схлопывался бы */
+  var keepOpen = {};
+  document.addEventListener("toggle", function (e) {
+    var d = e.target;
+    if (!d.matches || !d.matches("details[data-keep][id]")) return;
+    if (d.open) keepOpen[d.id] = 1; else delete keepOpen[d.id];
+  }, true);
+
   function init(root) {
+    root.querySelectorAll("details[data-keep][id]").forEach(function (d) { if (keepOpen[d.id]) d.open = true; });
+    if (root.matches && root.matches("details[data-keep][id]") && keepOpen[root.id]) root.open = true;
     root.querySelectorAll(".meter[data-value]").forEach(meter);
     root.querySelectorAll(".wave").forEach(wave);
     root.querySelectorAll(".player").forEach(player);

@@ -375,3 +375,27 @@ a.chip{text-decoration:none;color:inherit;display:inline-block}
 .login-box input[type=password]{font:inherit;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);border-radius:8px;padding:9px 11px;width:100%}
 .login-box .err{color:var(--bad);font-size:13px}
 .kv-inline{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12.5px;color:var(--muted)}
+
+/* ---------- прогресс скачивания (карточки релизов и заявки) ---------- */
+.prog{display:flex;flex-direction:column;gap:6px;margin-top:8px;min-width:0}
+.prog-cell .prog{min-width:220px;max-width:420px}
+.prog-steps{display:flex;flex-wrap:wrap;gap:4px 12px;list-style:none;margin:0;padding:0;font-size:11.5px;color:var(--faint)}
+.prog-steps li{display:flex;align-items:center;gap:5px}
+.prog-steps li::before{content:"";width:7px;height:7px;border-radius:50%;border:1.5px solid currentColor;box-sizing:border-box}
+.prog-steps li.done{color:var(--ok)}
+.prog-steps li.done::before{background:currentColor}
+.prog-steps li.now{color:var(--info);font-weight:600}
+.prog-steps li.now::before{background:currentColor;box-shadow:0 0 0 3px var(--info-soft)}
+.prog-bar{display:flex;height:6px;border-radius:999px;background:var(--line);overflow:hidden}
+.prog-bar span{transition:width .5s ease}
+.prog-bar .have{background:var(--ok)}
+.prog-bar .got{background:var(--info);opacity:.55}
+.prog.failed .prog-bar .have{background:var(--warn)}
+.prog-text{font-size:12.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prog-tracks summary{cursor:pointer;font-size:12.5px;color:var(--muted);width:max-content}
+.prog-tracks ul{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-direction:column;gap:4px;max-height:260px;overflow:auto}
+.prog-tracks li{display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:12.5px}
+.prog-tracks .t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.prog-tracks .pill{white-space:normal;text-align:right}
+.pill.sm{font-size:11px;padding:1px 7px}
+@media (prefers-reduced-motion:reduce){.prog-bar span{transition:none}}
