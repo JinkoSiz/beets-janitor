@@ -67,6 +67,8 @@ RETRY_MAX_BLOCKED = 8     # то же, если мешала только бло
 YT_TRIP = 10              # столько отказов YouTube за YT_WINDOW минут — пауза закачек
 YT_WINDOW = 30
 YT_PAUSE_HOURS = 6        # YouTube отпускает через несколько часов
+DRIP = 15                 # релизов, которым помешал Spotify, — в очередь за круг сторожа (--watch)
+DRIP_INFLIGHT = 40        # …и только пока в работе меньше стольких: ровный поток, а не пачка
 BOT = re.compile(r"not a bot|sign in to confirm(?! your age)", re.I)
 LOST = ("lost", "downtify потерял задачу (перезапускался?)")
 BLOCKED = {"youtube", "lost"}   # виды сбоя, в которых сам релиз не виноват
@@ -459,7 +461,7 @@ def drop_queued(con):
     return n
 
 
-def retry_failed(con):
+def retry_failed(con, limit=None, kinds_only=None):
     """Повторить скачивание, которому помешал YouTube, downtify или Spotify.
 
     Такие сбои проходят сами: YouTube после пачки закачек просит
@@ -472,9 +474,15 @@ def retry_failed(con):
     n = 0
     paused = download.spotify_paused()
     yt_paused = download.youtube_paused()
-    for rel in con.execute("SELECT id, title FROM releases WHERE status='failed' ORDER BY id").fetchall():
+    if kinds_only and (paused or yt_paused):
+        return 0   # капля ждёт молча: иначе сотни строк «подожду» на каждом круге
+    for rel in con.execute("SELECT id, title FROM releases WHERE status='failed' ORDER BY decided_at, id").fetchall():
+        if limit is not None and n >= limit:
+            break
         kinds = {(jdb.loads(t["info"], {}) or {}).get("fetch_error")
                  for t in con.execute("SELECT info FROM release_tracks WHERE release_id=?", (rel["id"],))}
+        if kinds_only and not kinds & kinds_only:
+            continue
         if not kinds & {"youtube", "downtify", "spotify", "lost"} or attempts(con, rel["id"]) >= retry_limit(kinds):
             continue
         if "spotify" in kinds and paused:
@@ -488,6 +496,26 @@ def retry_failed(con):
         if not DRY:
             jdb.enqueue(con, "download", {"release_id": rel["id"], "retry": 1})
             con.execute("UPDATE releases SET status='queued', note=NULL WHERE id=?", (rel["id"],))
+    return n
+
+
+def drip(con):
+    """Помешал Spotify — повтор сразу после его паузы, по капле, а не ночью разом.
+
+    2026-11-30 Spotify забанил ключ на 4 часа; 846 заявок за секунды стали
+    «не скачалось, повторю ночью» — 9 часов простоя после конца бана, а в
+    05:00 все разом, той же пачкой, что и выбила бан. Здесь — на каждом круге
+    сторожа не больше DRIP релизов и только пока в работе меньше DRIP_INFLIGHT;
+    снова пауза Spotify или YouTube — капля сама останавливается."""
+    inflight = con.execute("SELECT count(*) FROM releases WHERE status IN ('queued', 'downloading')").fetchone()[0]
+    room = min(DRIP, DRIP_INFLIGHT - inflight)
+    if room <= 0:
+        return 0
+    n = retry_failed(con, limit=room, kinds_only={"spotify"})
+    if n:
+        print("   капля после паузы Spotify: в очередь %d (в работе было %d)" % (n, inflight))
+        if not DRY:
+            open(env.WAKE, "w").close()   # сторож не ждёт конца паузы между кругами
     return n
 
 
@@ -728,6 +756,9 @@ def main():
                 json.dump({"arrived": arrived, "failed": failed}, f)
         return
     if "--watch" in sys.argv:
+        # то, чему помешал Spotify, — обратно в очередь по капле, как только
+        # он снова отвечает (не ждать ночи)
+        drip(con)
         # между разборами incoming: пока что-то качается, смотрим, не упало
         # ли оно в downtify; пишем в лог только перемены
         if con.execute("SELECT 1 FROM releases WHERE status='downloading' LIMIT 1").fetchone():

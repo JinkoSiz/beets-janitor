@@ -102,7 +102,9 @@ def nav_counts():
                 c["covers"] += r["n"]
             else:
                 c["review"] += r["n"]
-        c["releases"] = con.execute("SELECT count(*) FROM releases WHERE status IN ('new', 'failed')").fetchone()[0]
+        # «ждёт Spotify» — не повод звать хозяина: вернётся в очередь само
+        c["releases"] = con.execute("SELECT count(*) FROM releases r WHERE r.status IN ('new', 'failed') "
+                                    "AND NOT %s" % WAIT_SQL).fetchone()[0]
         c["artists"] = con.execute("SELECT count(*) FROM artists WHERE follow=1 AND excluded=0").fetchone()[0]
         c["quarantine"] = con.execute("SELECT count(*) FROM quarantine WHERE status='held'").fetchone()[0]
         return c
@@ -480,6 +482,33 @@ def can_rollback(ev, before):
 
 
 # ---------------------------------------------------------------- новинки и исполнители
+SPOTIFY_WAIT = "Spotify API не отвечает"   # начало пометки: download.SPOTIFY_DOWN
+
+
+def spotify_until():
+    """До скольки Spotify на паузе (ЧЧ:ММ) или пусто."""
+    try:
+        until = float(open(env.SPOTIFY_BREAKER_FILE).read().split()[0])
+        if until > time.time():
+            return time.strftime("%H:%M", time.localtime(until))
+    except Exception:
+        pass
+    return ""
+
+
+def rel_status(r):
+    """Статус релиза для показа. «Не скачалось» из-за паузы Spotify — это не
+    сбой, а ожидание: follow.py вернёт его в очередь по капле, как только
+    Spotify снова отвечает (2026-11-30: 839 таких разом)."""
+    if r["status"] == "failed" and (r["note"] or "").startswith(SPOTIFY_WAIT):
+        until = spotify_until()
+        return ("ждёт Spotify" + (" до " + until if until else ""), "warn")
+    return REL_STATUS.get(r["status"], (r["status"], ""))
+
+
+WAIT_SQL = "(r.status='failed' AND coalesce(r.note, '') LIKE '%s%%')" % SPOTIFY_WAIT
+
+
 REL_STATUS = {"new": ("ждёт решения", "acc"), "queued": ("в очереди", "info"), "downloading": ("качается", "info"),
               "in_library": ("в фонотеке", "ok"), "failed": ("не скачалось", "bad"), "skipped": ("пропущен", ""),
               "known": ("известен", "")}
@@ -487,8 +516,9 @@ TYPE_TEXT = {"album": "альбом", "single": "сингл", "ep": "EP", "compi
 
 
 def releases(con, f=None):
-    where = {"wait": "r.status='new'", "work": "r.status IN ('queued','downloading')",
-             "fail": "r.status='failed'", "done": "r.status='in_library'", "skip": "r.status='skipped'"}.get(
+    where = {"wait": "r.status='new'", "work": "(r.status IN ('queued','downloading') OR %s)" % WAIT_SQL,
+             "fail": "(r.status='failed' AND NOT %s)" % WAIT_SQL, "done": "r.status='in_library'",
+             "skip": "r.status='skipped'"}.get(
         f, "r.status IN ('new','queued','downloading','failed','in_library','skipped')")
     rows = con.execute(
         "SELECT r.*, a.name AS artist FROM releases r LEFT JOIN artists a ON a.id=r.artist_id "
@@ -508,7 +538,7 @@ def releases(con, f=None):
             alt = con.execute("SELECT count(*) FROM release_tracks WHERE release_id=? "
                               "AND json_extract(info, '$.spotify_alt.id') IS NOT NULL", (r["id"],)).fetchone()[0]
         req = [g for g, in con.execute("SELECT DISTINCT guest FROM requests WHERE release_id=?", (r["id"],))]
-        out.append({"row": r, "counts": c, "status": REL_STATUS.get(r["status"], (r["status"], "")),
+        out.append({"row": r, "counts": c, "status": rel_status(r),
                     "type": TYPE_TEXT.get(r["type"], r["type"] or ""), "get": c.get("get", 0),
                     "have": c.get("have", 0) + c.get("dup", 0), "owner": owner, "alt": alt, "req": req,
                     "prog": release_progress(con, r["id"], lib=lib) if r["status"] in ACTIVE + ("in_library",) else None})
@@ -593,7 +623,7 @@ def requests_list(con, guest=None, limit=200):
         "ORDER BY q.id DESC LIMIT %d" % (where, limit), args).fetchall()
     lib = lcon_or_none()
     try:
-        return [{"row": r, "status": REL_STATUS.get(r["status"], (r["status"], "")),
+        return [{"row": r, "status": rel_status(r),
                  "type": TYPE_TEXT.get(r["type"], r["type"] or ""),
                  "prog": release_progress(con, r["id"], lib=lib) if r["status"] in ACTIVE + ("in_library",) else None}
                 for r in rows]
@@ -815,9 +845,10 @@ def release_progress(con, rel_id, final=False, lib=None):
 
 def release_counts(con):
     c = {r["status"]: r["n"] for r in con.execute("SELECT status, count(*) n FROM releases GROUP BY status")}
+    sw = con.execute("SELECT count(*) FROM releases r WHERE %s" % WAIT_SQL).fetchone()[0]
     return {"all": sum(c.get(k, 0) for k in ("new", "queued", "downloading", "failed", "in_library", "skipped")),
-            "wait": c.get("new", 0), "work": c.get("queued", 0) + c.get("downloading", 0),
-            "fail": c.get("failed", 0), "done": c.get("in_library", 0), "skip": c.get("skipped", 0)}
+            "wait": c.get("new", 0), "work": c.get("queued", 0) + c.get("downloading", 0) + sw,
+            "fail": c.get("failed", 0) - sw, "done": c.get("in_library", 0), "skip": c.get("skipped", 0)}
 
 
 def artists(con, f=None):
