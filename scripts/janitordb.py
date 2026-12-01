@@ -278,7 +278,9 @@ def connect(path=None):
 # сама (CREATE ... IF NOT EXISTS), а новые колонки в старых таблицах —
 # только через ALTER, который и делается здесь, если колонки ещё нет.
 ADDED_COLUMNS = {
-    "artists": [("deezer_name", "TEXT"), ("picture", "TEXT"), ("info", "TEXT")],
+    # attention_at — когда follow.py поставил пометку: такие пометки он сам
+    # перепроверяет через неделю (follow.RECHECK_DAYS)
+    "artists": [("deezer_name", "TEXT"), ("picture", "TEXT"), ("info", "TEXT"), ("attention_at", "TEXT")],
     "releases": [("cover", "TEXT"), ("link", "TEXT"), ("feat", "INTEGER"), ("note", "TEXT")],
     "release_tracks": [("decision", "TEXT"), ("info", "TEXT")],
 }

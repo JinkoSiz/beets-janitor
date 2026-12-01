@@ -117,17 +117,34 @@ def sync_artists(con, lib, min_tracks):
     return added
 
 
+# Пометки, которые follow.py ставит сам и сам же перепроверяет раз в
+# RECHECK_DAYS дней: фонотека растёт, Deezer отвечает по-разному. Без этого
+# пометка от сбоя одного дня висела вечно — с 2026-09-28 по 2026-12-01 так
+# стояли 52 исполнителя, их альбомы не дополнялись. Выбор человека в пульте
+# (deezer_id) и исключённых перепроверка не трогает.
+RECHECK = ("нет в Deezer", "в Deezer не нашёлся, есть похожие", "в Deezer тёзка без общих треков",
+           "несколько кандидатов")
+RECHECK_DAYS = 7
+
+
 def resolve_ids(con, lib, only=None):
     """Опознать исполнителей в Deezer. Неоднозначных — пометить для пульта."""
-    q = ("SELECT * FROM artists WHERE deezer_id IS NULL AND excluded=0 AND follow=1 AND attention IS NULL "
-         "ORDER BY library_tracks DESC")
-    rows = con.execute(q).fetchall()
+    since = (datetime.datetime.now() - datetime.timedelta(days=RECHECK_DAYS)).isoformat(timespec="seconds")
+    q = ("SELECT * FROM artists WHERE deezer_id IS NULL AND excluded=0 AND follow=1 AND (attention IS NULL "
+         "OR (attention IN (%s) AND coalesce(attention_at, '') < ?)) "
+         "ORDER BY attention IS NOT NULL, library_tracks DESC" % ",".join("?" * len(RECHECK)))
+    rows = con.execute(q, RECHECK + (since,)).fetchall()
     if only:
         rows = [r for r in rows if disco.name_keys(r["name"]) & disco.name_keys(only)]
     rows = rows[:RESOLVE_PER_RUN]
     done = unclear = 0
     for a in rows:
-        cands = disco.search_artists(a["name"], lib)
+        try:
+            cands = disco.search_artists(a["name"], lib, strict=True)
+        except disco.DeezerDown as e:
+            # сбой — не ответ: без пометки, проверится на следующем круге
+            print("   ~ %-28s Deezer не ответил (%s), повторю" % (a["name"][:28], e))
+            continue
         best = disco.pick_artist(cands)
         if best is not None:
             taken = con.execute("SELECT name FROM artists WHERE deezer_id=?", (str(best["id"]),)).fetchone()
@@ -138,7 +155,8 @@ def resolve_ids(con, lib, only=None):
                 print("   = %-28s -> Deezer %s «%s» (пересечение %d)"
                       % (a["name"][:28], best["id"], best["name"], best["overlap"]))
                 if not DRY:
-                    con.execute("UPDATE artists SET deezer_id=?, deezer_name=?, picture=?, info=NULL WHERE id=?",
+                    con.execute("UPDATE artists SET deezer_id=?, deezer_name=?, picture=?, info=NULL, "
+                                "attention=NULL, attention_at=NULL WHERE id=?",
                                 (str(best["id"]), best["name"], best["picture"], a["id"]))
                 done += 1
                 continue
@@ -156,7 +174,8 @@ def resolve_ids(con, lib, only=None):
         print("   ? %-28s %s" % (a["name"][:28], attention))
         unclear += 1
         if not DRY:
-            con.execute("UPDATE artists SET attention=?, info=? WHERE id=?", (attention, info, a["id"]))
+            con.execute("UPDATE artists SET attention=?, info=?, attention_at=? WHERE id=?",
+                        (attention, info, datetime.datetime.now().isoformat(timespec="seconds"), a["id"]))
     return done, unclear
 
 

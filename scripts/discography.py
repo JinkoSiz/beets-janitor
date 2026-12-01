@@ -265,14 +265,28 @@ class Library:
 
 
 # ---------------------------------------------------------------- исполнитель
-def search_artists(name, lib, limit=6):
+class DeezerDown(RuntimeError):
+    """Deezer не ответил — о кандидатах ничего не известно."""
+
+
+def search_artists(name, lib, limit=6, strict=False):
     """Кандидаты в Deezer с пересечением с фонотекой.
 
     Поиск по имени у Deezer путается («Hikiraze» -> «Niko Haze»), поэтому
     для каждого кандидата смотрим его популярные треки и считаем, сколько
     из них уже лежит в фонотеке у исполнителя с таким именем. Сортировка:
     совпало имя, потом пересечение, потом число поклонников.
+
+    strict — любой несостоявшийся запрос к Deezer поднимает DeezerDown:
+    пустой ответ из-за сбоя иначе неотличим от «общих треков нет», и
+    2026-09-28 сбой одного дня записал 52 исполнителей в «тёзки» навсегда.
     """
+    def ask(path, **params):
+        j = deezer(path, **params)
+        if j is None and strict:
+            raise DeezerDown(path)
+        return j or {}
+
     # У Deezer бывает две карточки одной группы: кириллическая с парой
     # синглов и латинская со всей дискографией («Молчат Дома» 2 релиза,
     # «Molchat Doma» 19). По кириллице латинскую поиск не показывает,
@@ -283,7 +297,7 @@ def search_artists(name, lib, limit=6):
         queries.append(lat)
     found = {}
     for q in queries:
-        for a in (deezer("search/artist", q=q, limit=limit) or {}).get("data") or []:
+        for a in ask("search/artist", q=q, limit=limit).get("data") or []:
             found.setdefault(a["id"], a)
     j = {"data": list(found.values())}
     mine = defaultdict(set)
@@ -292,14 +306,53 @@ def search_artists(name, lib, limit=6):
     want = name_keys(name)
     out = []
     for a in j.get("data") or []:
-        top = (deezer("artist/%s/top" % a["id"], limit=50) or {}).get("data") or []
+        top = ask("artist/%s/top" % a["id"], limit=50).get("data") or []
         overlap = sum(1 for t in top if norm_title(t.get("title")) in mine)
         out.append({"id": a["id"], "name": a.get("name"), "picture": a.get("picture_medium"),
                     "albums": a.get("nb_album"), "fans": a.get("nb_fan"), "link": a.get("link"),
                     "exact": bool(name_keys(a.get("name")) & want), "overlap": overlap,
                     "library_tracks": sum(len(v) for v in mine.values())})
+    probe_tracks(name, mine, out, ask)
     out.sort(key=lambda c: (not c["exact"], -c["overlap"], -(c["fans"] or 0)))
     return out
+
+
+TRACK_PROBE = 8   # треков фонотеки, которые ищем в Deezer поштучно
+
+
+def probe_tracks(name, mine, cands, ask):
+    """Пересечение по самим трекам фонотеки, если по популярным — ноль.
+
+    Популярные 50 — не вся дискография: когда в фонотеке пара нехитовых
+    треков исполнителя, пересечение у всех тёзок 0 и выбрать некого.
+    2026-12-01 так висели 52 исполнителя, среди них Future, Слава КПСС и
+    PHARAOH, — и их альбомы не дополнялись с сентября. Здесь ищем в Deezer
+    треки фонотеки по названию и смотрим, у какого кандидата они нашлись.
+    """
+    exact = {c["id"]: c for c in cands if c["exact"]}
+    if not mine or not exact or any(c["overlap"] for c in exact.values()):
+        return
+    hits = defaultdict(set)
+    for t in sorted(mine)[:TRACK_PROBE]:
+        res = ask("search", q='artist:"%s" track:"%s"' % (name, t), limit=10).get("data") or []
+        others = 0
+        for x in res:
+            if norm_title(x.get("title")) != t:
+                continue
+            aid = (x.get("artist") or {}).get("id")
+            if aid in exact:
+                hits[aid].add(t)
+            elif others < 2:
+                # исполнитель в фонотеке часто только гость: «Слава КПСС» —
+                # фитом у чужих треков; у Deezer трек числится за основным
+                others += 1
+                tr = ask("track/%s" % x["id"])
+                for c in tr.get("contributors") or []:
+                    if c.get("id") in exact:
+                        hits[c["id"]].add(t)
+    for aid, ts in hits.items():
+        exact[aid]["overlap"] = len(ts)
+        exact[aid]["probe"] = True
 
 
 def pick_artist(cands):
@@ -324,9 +377,34 @@ def releases_of(artist_id):
     по дате, и обычное издание раньше расширенного. Тогда повтором
     считается дорожка Deluxe-издания, а не альбомная."""
     rels = deezer_all("artist/%s/albums" % artist_id)
+    rels += hidden_releases(artist_id, rels)
     rels.sort(key=lambda r: (TYPE_ORDER.get(r.get("record_type"), 9), r.get("release_date") or "",
                              marked(r.get("title")), bool(EXPANDED.search(r.get("title") or ""))))
     return rels
+
+
+def hidden_releases(artist_id, rels):
+    """Релизы исполнителя, которых Deezer не показывает на его странице.
+
+    У PHARAOH artist/albums отдаёт 41 релиз (и nb_album — тоже 41), а
+    «10:13» (2025, 20 дорожек) с тем же id исполнителя есть только в поиске
+    альбомов — и с сентября стоял неполным (2026-12-01). Поэтому каждый раз
+    ищем альбомы по имени обычным поиском (с «artist:"…"» Deezer его не
+    находит) и берём те, где основной исполнитель — этот же id.
+    """
+    a = deezer("artist/%s" % artist_id) or {}
+    if not a.get("name"):
+        return []
+    have = {str(r.get("id")) for r in rels}
+    out = []
+    for x in (deezer("search/album", q=a["name"], limit=100) or {}).get("data") or []:
+        if str((x.get("artist") or {}).get("id")) != str(artist_id) or str(x.get("id")) in have:
+            continue
+        have.add(str(x["id"]))
+        full = deezer("album/%s" % x["id"])   # в поиске нет даты выхода
+        if full and full.get("release_date"):
+            out.append(full)
+    return out
 
 
 def tracks_of(album_id):
