@@ -167,11 +167,15 @@ def _breaker_ok(role):
         _breaker_set(role, 0.0, 0)
 
 
+def _pmin(role):
+    return env.SPOTIFY_PACE_MIN.get(role, PACE_MIN)
+
+
 def _read_pace(role):
     try:
-        return float(open(env.spotify_file("pace", role)).read().strip())
+        return max(_pmin(role), float(open(env.spotify_file("pace", role)).read().strip()))
     except Exception:
-        return PACE_MIN
+        return _pmin(role)
 
 
 _pace = {}    # роль -> пауза между запросами, с
@@ -198,8 +202,8 @@ def _slower(role):
 
 
 def _faster(role):
-    if _pace_of(role) > PACE_MIN:
-        _pace[role] = max(PACE_MIN, _pace[role] - PACE_STEP)
+    if _pace_of(role) > _pmin(role):
+        _pace[role] = max(_pmin(role), _pace[role] - PACE_STEP)
         _save_pace(role)
 
 
@@ -214,7 +218,7 @@ def _budget_ok(role):
         pass
     if day != today:
         used = 0
-    if used >= SPOTIFY_DAILY:
+    if used >= env.SPOTIFY_DAILY_ROLE.get(role, SPOTIFY_DAILY):
         return False
     try:
         with open(budget_file, "w") as f:
@@ -222,6 +226,23 @@ def _budget_ok(role):
     except Exception:
         pass
     return True
+
+
+def _req_log(role, url):
+    """Каждый запрос к Spotify, ушедший в сеть: время, роль, вид (search
+    isrc/upc/track, albums, tracks…) — чтобы видеть, на что уходит потолок."""
+    try:
+        path = url.split("/v1/", 1)[-1].split("?", 1)[0]
+        kind = path.split("/")[0]
+        if kind == "search":
+            q = url.split("q=", 1)[-1].split("&", 1)[0]
+            kind += ":" + (q.split("%3A", 1)[0] if "%3A" in q else "name")
+        if os.path.exists(env.SPOTIFY_REQ_LOG) and os.path.getsize(env.SPOTIFY_REQ_LOG) > 5 * 2 ** 20:
+            os.replace(env.SPOTIFY_REQ_LOG, env.SPOTIFY_REQ_LOG + ".1")
+        with open(env.SPOTIFY_REQ_LOG, "a") as f:
+            f.write("%s %s %s\n" % (datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), role, kind))
+    except Exception:
+        pass
 
 
 def _throttle(role):
@@ -326,9 +347,11 @@ try:
             raise requests.exceptions.ConnectionError("spotify на паузе после отказов")
         if spotify:
             if not _budget_ok(role):
-                _log("BUDGET", url, 0, "суточный лимит %d исчерпан%s" % (SPOTIFY_DAILY, _tag(role)))
+                _log("BUDGET", url, 0, "суточный лимит %d исчерпан%s"
+                     % (env.SPOTIFY_DAILY_ROLE.get(role, SPOTIFY_DAILY), _tag(role)))
                 raise requests.exceptions.ConnectionError("spotify daily budget exhausted")
             _throttle(role)
+            _req_log(role, url)
 
         if not kw.get("timeout"):
             kw["timeout"] = (30, 120)

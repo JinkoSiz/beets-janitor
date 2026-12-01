@@ -18,7 +18,7 @@
   LOOSE_DIRS      папки-свалки, где лежат одиночные файлы,
                   а не собранные альбомы (через запятую)
   FPCALC          путь к fpcalc из chromaprint                     fpcalc
-  SPOTIFY_DAILY   дневной потолок запросов к Spotify               2500
+  SPOTIFY_DAILY   дневной потолок запросов к Spotify (ключ фонотеки) 500
 """
 import os
 
@@ -76,7 +76,10 @@ SPOTIFY_BUDGET_FILE = os.path.join(CONFIG_DIR, ".spotify-budget")
 SPOTIFY_PACE_FILE = os.path.join(CONFIG_DIR, ".spotify-pace")
 SPOTIFY_BREAKER_FILE = os.path.join(CONFIG_DIR, ".spotify-breaker")
 SPOTIFY_CACHE_DB = os.path.join(CONFIG_DIR, "spotify-cache.db")
-SPOTIFY_DAILY = int(os.environ.get("SPOTIFY_DAILY", "2500"))
+# 2026-11-30/12-01 Spotify банил ключ на часы после 594, 701 и 872 запросов
+# за сутки — потолок ниже. Кончился у «Фонотеки» — beets сопоставляет без
+# Spotify (MusicBrainz, Deezer), у «Загрузки» — download.py ждёт до завтра
+SPOTIFY_DAILY = int(os.environ.get("SPOTIFY_DAILY", "500"))
 
 # Два ключа Spotify — две роли (2026-11-30, после бана на 4 часа: тысяча
 # заявок разом выжгла единственный ключ, и встал импорт всей фонотеки).
@@ -91,6 +94,27 @@ SPOTIFY_DAILY = int(os.environ.get("SPOTIFY_DAILY", "2500"))
 SPOTIFY_DL_KEY_FILE = os.path.join(CONFIG_DIR, ".spotify-download-key")
 SPOTIFY_ROLE_HEADER = "X-Janitor-Spotify"   # download.py метит им запросы, sitecustomize снимает
 SPOTIFY_ROLES = {"lib": "Фонотека", "dl": "Загрузка"}
+
+
+# Суточный потолок и наименьшая пауза между запросами — у каждой роли свои.
+# Ключ загрузки 2026-12-01 ушёл в бан на 11,5 ч после 701 запроса за утро,
+# отправленных пачками раз в 0,5 с (капля повторяла сотни релизов): у
+# загрузки потолок ниже бана и пауза больше. Кончился потолок — download.py
+# ждёт до завтра, как при паузе (spotify_paused).
+SPOTIFY_DAILY_ROLE = {"lib": SPOTIFY_DAILY, "dl": int(os.environ.get("SPOTIFY_DL_DAILY", "500"))}
+SPOTIFY_PACE_MIN = {"lib": float(os.environ.get("SPOTIFY_LIB_PACE", "1.0")),
+                    "dl": float(os.environ.get("SPOTIFY_DL_PACE", "1.5"))}
+SPOTIFY_REQ_LOG = os.path.join(CONFIG_DIR, "spotify-requests.log")   # время, роль, вид запроса
+
+
+def spotify_used(role="lib"):
+    """Сколько запросов роль потратила сегодня."""
+    import datetime
+    try:
+        day, used = open(spotify_file("budget", role)).read().split()
+        return int(used) if day == datetime.date.today().isoformat() else 0
+    except Exception:
+        return 0
 
 
 def spotify_file(kind, role="lib"):

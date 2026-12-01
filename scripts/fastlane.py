@@ -48,7 +48,13 @@ import janitordb as jdb  # noqa: E402
 
 DRY = "--dry" in sys.argv
 FLAGS = {"--dry"}
-LEN_SAME = 3          # с: та же запись (как disco.LEN_SAME)
+# та же запись: до 5 с или 1,5 % — как download.len_ok, по которому трек и
+# выбирался. С ±3 с треть заказанного (видео YouTube с тишиной в начале или
+# конце: 342 с против 339 в Deezer) уходила в обычный импорт, и плагин
+# spotify beets тратил на неё ключ «Фонотеки» — 2026-12-01 бан после 872
+# запросов. Другие версии (Slowed, ремиксы — десятки секунд) отсекаются и так
+LEN_SAME = 5
+LEN_REL = 0.015
 MIN_AGE = 60          # с: файл не трогали столько — дописан
 AUDIO = (".mp3", ".flac", ".opus", ".m4a", ".ogg", ".wav", ".aac", ".wma")
 CFG = os.path.join(env.CONFIG_DIR, "import-single.yaml")
@@ -107,7 +113,7 @@ def tag(path, row, info):
     """Теги из нашей базы (Deezer). Вернуть None или причину, почему нельзя."""
     from mediafile import MediaFile
     f = MediaFile(path)
-    if not row["duration"] or abs((f.length or 0) - row["duration"]) > LEN_SAME:
+    if not row["duration"] or abs((f.length or 0) - row["duration"]) > max(LEN_SAME, LEN_REL * max(f.length or 0, row["duration"])):
         return "длина %s, в Deezer %s" % (round(f.length or 0), row["duration"])
     if DRY:
         return None

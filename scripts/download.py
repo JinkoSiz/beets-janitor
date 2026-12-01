@@ -39,6 +39,7 @@ YOUTUBE_PAUSED, попытка не засчитывается, повтор —
 скачиваем сами и кладём в incoming с тегами Deezer, а импортирует его
 сторож обычным порядком.
 """
+import datetime
 import json
 import os
 import re
@@ -75,14 +76,17 @@ class SpotifyUnavailable(RuntimeError):
 
 
 def spotify_paused():
-    """Открыт предохранитель sitecustomize у ключа загрузки — почему; закрыт —
-    пустая строка."""
+    """Открыт предохранитель sitecustomize у ключа загрузки или кончился его
+    суточный потолок — почему; иначе пустая строка."""
     try:
         until, _fails, *why = open(env.spotify_file("breaker", ROLE)).read().split()
         if time.time() < float(until):
             return " ".join(why) or "пауза после отказов"
     except Exception:
         pass
+    daily = env.SPOTIFY_DAILY_ROLE.get(ROLE, env.SPOTIFY_DAILY)
+    if env.spotify_used(ROLE) >= daily:
+        return "суточный потолок %d запросов, до полуночи" % daily
     return ""
 
 
@@ -451,7 +455,7 @@ def soundcloud_fetch(rel, t, artist, sc, song=None):
 
 
 # ---------------------------------------------------------------- релиз
-def note_track(con, t, sid, searched=True, alt=None, yt=None, sc=None):
+def note_track(con, t, sid, searched=True, alt=None, yt=None, sc=None, looked=True):
     """Запомнить у дорожки, под каким id Spotify она ушла в downtify.
 
     По этому id follow.py узнает её в фонотеке: название и имя исполнителя в
@@ -467,10 +471,16 @@ def note_track(con, t, sid, searched=True, alt=None, yt=None, sc=None):
         info["spotify_id"] = sid
     else:
         info.pop("spotify_id", None)
+    # когда искали и не нашли — повторно не искать NOT_FOUND_DAYS дней;
+    # looked=False — поиск пропущен (recently_missing), дату не обновлять
+    if sid or not searched:
+        info.pop("spotify_searched", None)
+    elif looked:
+        info["spotify_searched"] = time.strftime("%Y-%m-%d")
     if alt and not sid and not yt and not sc:
         info["spotify_alt"] = {"id": alt["id"], "length": round(alt.get("duration_ms", 0) / 1000.0)}
-    else:
-        info.pop("spotify_alt", None)
+    elif looked or sid or yt or sc:
+        info.pop("spotify_alt", None)   # поиск пропущен — прежняя «версия Spotify» остаётся
     if yt:
         info["youtube_id"] = yt["song_id"]
     else:
@@ -555,6 +565,22 @@ def orphans(con, rel, rows):
     return out
 
 
+NOT_FOUND_DAYS = 3   # дорожку, которой нет в Spotify, столько дней не ищем там снова
+
+
+def recently_missing(t):
+    """Дорожку недавно искали в Spotify и не нашли. Повтор релиза (капля,
+    fill.py) иначе снова тратил на неё два поиска — ISRC и по имени."""
+    info = jdb.loads(t["info"], {}) or {}
+    day = info.get("spotify_searched")
+    if "spotify_id" not in info or info["spotify_id"] or not day:
+        return False
+    try:
+        return (datetime.date.today() - datetime.date.fromisoformat(day)).days < NOT_FOUND_DAYS
+    except ValueError:
+        return False
+
+
 def find_songs(con, rel, rows, want, artist, alt=False):
     """Песни downtify для дорожек want, то, что в Spotify не нашлось
     (названия и описания версий другой длины: «Making Promises» 2:24 вместо
@@ -588,8 +614,12 @@ def find_songs(con, rel, rows, want, artist, alt=False):
     if rest:
         for t in rest:
             alts = []
-            sid = (track_by_isrc(t["isrc"], t["duration"], alts) if t["isrc"] else None) or \
-                track_by_name(artist, t["title"], t["duration"], alts)
+            looked = alt or not recently_missing(t)
+            if looked:
+                sid = (track_by_isrc(t["isrc"], t["duration"], alts) if t["isrc"] else None) or \
+                    track_by_name(artist, t["title"], t["duration"], alts)
+            else:
+                sid = None     # недавно искали — в Spotify нет; сразу к YouTube и SoundCloud
             yt = sc = None
             if not sid:
                 # в Spotify такой записи нет — запасные источники: YouTube Music, SoundCloud
@@ -600,7 +630,7 @@ def find_songs(con, rel, rows, want, artist, alt=False):
                     sc = soundcloud_match(who, t["title"], t["duration"])
             if not sid and not yt and not sc and alt and alts:
                 sid = alts[0]["id"]
-            note_track(con, t, sid, alt=alts[0] if alts else None, yt=yt, sc=sc)
+            note_track(con, t, sid, alt=alts[0] if alts else None, yt=yt, sc=sc, looked=looked)
             if yt:
                 songs.append(youtube_song(rel, t, artist, yt))
                 youtube.append(t["title"])

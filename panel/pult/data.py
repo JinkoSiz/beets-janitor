@@ -245,7 +245,7 @@ def spotify_state(role="lib"):
                     r429 += 1
     except OSError:
         pass
-    daily = env.SPOTIFY_DAILY
+    daily = env.SPOTIFY_DAILY_ROLE.get(role, env.SPOTIFY_DAILY)
     return {"role": role, "name": env.SPOTIFY_ROLES.get(role, role), "used": used, "daily": daily, "pct": round(100.0 * used / daily, 1) if daily else 0,
             "pace": pace, "breaker": until > time.time(),
             "breaker_until": datetime.datetime.fromtimestamp(until) if until > time.time() else None,
