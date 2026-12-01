@@ -69,6 +69,27 @@ def norm_strict(s):
     return " ".join(s.split())
 
 
+# Латиница и кириллица одного названия: «Filmy» и «Фильмы» у Молчат Дома —
+# одна дорожка с «Этажей», пришедшая из MusicBrainz и из Spotify под разными
+# id и разными алфавитами (2026-12-01). Ключ второго прохода — «скелет»:
+# кириллица в латиницу, а спорные места транслитерации (й/ы/y/j, кх/х, тс/ц,
+# ю/я) сведены к одному написанию. Ключ вышел грубее — не страшно: дубль всё
+# равно решает отпечаток, а не строка.
+_LAT = str.maketrans({
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e", "ж": "zh",
+    "з": "z", "и": "i", "й": "i", "к": "k", "л": "l", "м": "m", "н": "n", "о": "o",
+    "п": "p", "р": "r", "с": "s", "т": "t", "у": "u", "ф": "f", "х": "h", "ц": "c",
+    "ч": "ch", "ш": "sh", "щ": "sch", "ъ": "", "ы": "i", "ь": "", "э": "e", "ю": "u",
+    "я": "a", "y": "i", "j": "i", "w": "v", "x": "ks", "'": "", "’": ""})
+
+
+def skel(s):
+    s = (s or "").lower().translate(_LAT)
+    for a, b in (("kh", "h"), ("ts", "c"), ("iu", "u"), ("ia", "a"), ("ie", "e"), ("ck", "k")):
+        s = s.replace(a, b)
+    return re.sub(r"(\w)\1+", r"\1", s)   # «ii», «ll» и т. п. — одной буквой
+
+
 FEAT = re.compile(r"[\(\[]?\s*\b(?:feat|ft|featuring)\b\.?\s+[^\)\]]*[\)\]]?",
                   re.IGNORECASE)
 
@@ -174,10 +195,15 @@ def items():
                "who": who, "album_id": alb}
 
 
+CYR = re.compile("[а-яё]", re.I)
+
+
 def rank(i):
-    # копия из свалки уступает копии из папки альбома
+    # копия из свалки уступает копии из папки альбома; при прочих равных
+    # остаётся название кириллицей — фонотека приводит русские имена к ней
     non_album = 1 if any(j in i["path"] for j in LOOSE) else 0
-    return (-i["br"], non_album, -i["size"])
+    latin = 0 if CYR.search(i["title"] or "") else 1
+    return (-i["br"], non_album, latin, -i["size"])
 
 
 _con = None
@@ -315,7 +341,7 @@ def main():
     for it in rows:
         if it["id"] in gone or it["len"] <= 0:
             continue
-        k = (norm_strict(it["who"]), norm_title(it["title"]))
+        k = (skel(norm_strict(it["who"])), skel(norm_title(it["title"])))
         if not k[0] or not k[1]:
             continue
         by_name[k].append(it)
