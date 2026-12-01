@@ -203,6 +203,16 @@ def skeleton(s):
     return re.sub(r"(.)\1+", r"\1", n)
 
 
+def load_official():
+    """{скелет имени: официальное написание} от artistnames.py --apply."""
+    try:
+        import env
+        with open(os.path.join(env.JANITOR_DIR, "artist-official-final.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
 def canonical_map(items, con):
     """Имя исполнителя -> каноническое написание. В словаре только имена,
     которые надо менять."""
@@ -255,8 +265,17 @@ def canonical_map(items, con):
     for k, names in groups.items():
         merged[root(k)] |= names
 
+    official = load_official()
     out = {}
     for names in merged.values():
+        # официальное написание (artistnames.py: MusicBrainz, Deezer, выбор
+        # хозяина) важнее правила «кириллица»: PHARAOH, PERMSKY KRAY, ГУФ
+        off = next((official[disco.skeleton(n)] for n in names if disco.skeleton(n) in official), None)
+        if off:
+            for n in names:
+                if n != off:
+                    out[n] = off
+            continue
         if len({n.lower() for n in names}) < 2:
             continue      # только регистр: Navidrome и так считает одним (ё он различает)
         ids = set().union(*(mbids.get(n, set()) for n in names))
