@@ -94,6 +94,46 @@ SPLIT = re.compile(r"\s*(?:,|;|&|\+|/|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bvs\.
 
 
 # ---------------------------------------------------------------- имена
+# Кириллица против транслита. Deezer часто хранит русские релизы
+# транслитом («200 Po Vstrechnoy», «Ya Soshla S Uma»), а Spotify — как
+# издано («200 По встречной», «Я сошла с ума»); downtify пишет в файл
+# имя из Spotify, и fastlane.py затирал его транслитом Deezer — у t.A.T.u.
+# русские версии выглядели английскими (2026-12-01).
+_CYR_RE = re.compile("[а-яё]", re.I)
+_HOMO = str.maketrans("ABEKMHOPCTYXaeopcyx", "АВЕКМНОРСТУХаеорсух")
+_SKEL = (("sch", "sh"), ("ts", "c"), ("kh", "h"), ("ck", "k"), ("ph", "f"), ("w", "v"), ("x", "ks"),
+         ("q", "k"), ("j", "i"), ("y", "i"), ("io", "e"))
+
+
+def skeleton(s):
+    """Имя без алфавита и разночтений транслита: «Весёлые улыбки» =
+    «Vesyolye Ulybki», «Досчитай до ста» = «Doschitay Do Sta»."""
+    n = str(s or "").lower().replace("ё", "е").translate(TRANSLIT)
+    for a, b in _SKEL:
+        n = n.replace(a, b)
+    n = re.sub(r"[^a-z0-9]", "", n)
+    return re.sub(r"(.)\1+", r"\1", n)
+
+
+def unmix(s):
+    """Латинские двойники в кириллическом слове — кириллицей: «Mальчик» ->
+    «Мальчик». Слова целиком латиницей не трогаем."""
+    def fix(m):
+        w = m.group(0)
+        return w.translate(_HOMO) if _CYR_RE.search(w) else w
+    return re.sub(r"\w+", fix, str(s or ""))
+
+
+def cyr_spelling(theirs, ours):
+    """theirs — имя из файла (Spotify), ours — из Deezer. Если ours —
+    транслит кириллического theirs, вернуть theirs (без латинских двойников),
+    иначе None."""
+    if not theirs or not ours or not _CYR_RE.search(theirs) or _CYR_RE.search(ours):
+        return None
+    theirs = unmix(theirs.strip())
+    return theirs if skeleton(theirs) and skeleton(theirs) == skeleton(ours) else None
+
+
 def norm_name(s):
     s = str(s or "").lower().replace("ё", "е")
     return re.sub(r"[^a-zа-я0-9]+", " ", s).strip()

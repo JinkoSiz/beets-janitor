@@ -23,7 +23,9 @@ downtify не уходило ни одной заявки. А для скача�
 - файл моложе MIN_AGE секунд (может ещё дописываться).
 
 Теги — из нашей базы, то есть из Deezer, откуда пришла дискография:
-название, альбом, исполнитель альбома, номер дорожки и диска, дата, ISRC.
+название (кроме транслита: «Ya Soshla S Uma» у Deezer, «Я сошла с ума» в
+файле — остаётся кириллица, disco.cyr_spelling), альбом (так же),
+исполнитель альбома, номер дорожки и диска, дата, ISRC.
 Исполнитель трека остаётся из файла (у downtify в нём все соавторы, имя
 под нашу фонотеку приводит postimport.py). mb_trackid — id Spotify, как
 ставит beets при совпадении со Spotify: по нему follow.py узнаёт доехавшее,
@@ -109,8 +111,9 @@ def tag(path, row, info):
         return "длина %s, в Deezer %s" % (round(f.length or 0), row["duration"])
     if DRY:
         return None
-    f.title = row["title"]
-    f.album = row["rel_title"]
+    # имя из файла (Spotify) кириллицей, если Deezer дал его же транслитом
+    f.title = disco.cyr_spelling(f.title, row["title"]) or row["title"]
+    f.album = disco.cyr_spelling(f.album, row["rel_title"]) or row["rel_title"]
     if row["rel_artist"]:
         f.albumartist = row["rel_artist"]
     pos = positions(row["rel_provider"]).get(str(row["provider_id"]))
