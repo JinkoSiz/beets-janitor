@@ -22,6 +22,8 @@ MusicBrainz через общий выход VPN часто отвечает 503
 
   artistnames.py --report
   artistnames.py --set ИМЯ [ИМЯ ...]     выбор хозяина (2026-12-01: Гуф, ППК, Молчат Дома, Нюша)
+  artistnames.py --alias СТАРОЕ НОВОЕ             имя, не сводимое транслитом: Skryptonite -> Скриптонит,
+                                                Agatha Christie -> Агата Кристи (2026-12-01)
   artistnames.py --apply [--dry]
 """
 import collections
@@ -182,14 +184,23 @@ def set_picks(names):
     save_cache(cache)
 
 
+def set_alias(old, new):
+    cache = load_cache()
+    cache.setdefault("_alias", {})[old] = new
+    save_cache(cache)
+    print("псевдоним: %s -> %s" % (old, new))
+
+
 def main():
     if len(sys.argv) > 2 and sys.argv[1] == "--set":
         return set_picks(sys.argv[2:])
+    if len(sys.argv) == 4 and sys.argv[1] == "--alias":
+        return set_alias(sys.argv[2], sys.argv[3])
     if any(a not in FLAGS for a in sys.argv[1:]) or not ({"--report", "--apply"} & set(sys.argv)):
         sys.exit(__doc__)
     groups = collect()
     cache = load_cache()
-    todo = {k: v for k, v in groups.items() if mixed(v) and k not in DIFFERENT}
+    todo = {k: v for k, v in groups.items() if mixed(v) and k not in DIFFERENT and not k.startswith("_")}
     print("групп с двумя алфавитами: %d" % len(todo), flush=True)
     rows = []
     for i, (k, sp) in enumerate(sorted(todo.items())):
@@ -273,10 +284,15 @@ def apply(rows):
     # переносить из-за этого сотни файлов незачем
     cmap = {s: r[1] for r in rows for s in r[3] if not same(s, r[1])}
     fmap = {sanitize(s): sanitize(r[1]) for r in rows for s in r[3] if not same(sanitize(s), sanitize(r[1]))}
+    # псевдонимы: имена, которые транслитом не сводятся (Skryptonite/Скриптонит)
+    aliases = load_cache().get("_alias", {})
+    for old, new in aliases.items():
+        cmap[old], fmap[sanitize(old)], final[disco.skeleton(old)] = new, sanitize(new), new
     lib = retry.open_library()
     con = jdb.connect()
     fields = ("artist", "albumartist")
     tagged = moved = 0
+    emptied = set()      # папки, откуда уехали файлы: опустевшие — удалить
     for it in lib.items():
         before = {f: it.get(f) for f in fields + ("artists", "albumartists")}
         after = {f: rename(it.get(f), cmap) for f in fields}
@@ -316,6 +332,7 @@ def apply(rows):
             continue
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.move(path, dst)
+        emptied.add(os.path.dirname(path))
         it.path = util.bytestring_path(dst)
         it.store()
         jdb.log_event(con, "artistnames", "move", {"path": path}, {"path": dst, "why": "папка исполнителя"},
@@ -353,10 +370,32 @@ def apply(rows):
                         os.rmdir(root)
                     except OSError:
                         pass
-        # пульт: исполнитель под старым написанием -> новое, если такого ещё нет
+        # опустевшие старые папки («Non-Album/PPK, Вера») — вверх до корня фонотеки
+        stop = {env.MUSIC_DIR} | {os.path.join(env.MUSIC_DIR, b) for b in LOOSE}
+        for d in sorted(emptied, key=len, reverse=True):
+            while d not in stop and d.startswith(env.MUSIC_DIR + "/"):
+                try:
+                    os.rmdir(d)
+                except OSError:
+                    break
+                d = os.path.dirname(d)
+        # пульт: исполнитель под старым написанием -> новое, если такого ещё
+        # нет; есть оба — старый вливается в новый (релизы, «следить»)
         for old, new in cmap.items():
-            if not con.execute("SELECT 1 FROM artists WHERE name=?", (new,)).fetchone():
-                con.execute("UPDATE artists SET name=? WHERE name=?", (new, old))
+            o = con.execute("SELECT * FROM artists WHERE name=?", (old,)).fetchone()
+            n = con.execute("SELECT * FROM artists WHERE name=?", (new,)).fetchone()
+            if o is None:
+                continue
+            if n is None:
+                con.execute("UPDATE artists SET name=? WHERE id=?", (new, o["id"]))
+                continue
+            con.execute("UPDATE releases SET artist_id=? WHERE artist_id=? AND provider_id NOT IN "
+                        "(SELECT provider_id FROM releases WHERE artist_id=?)", (n["id"], o["id"], n["id"]))
+            con.execute("UPDATE artists SET follow=max(follow, ?) WHERE id=?", (o["follow"], n["id"]))
+            con.execute("DELETE FROM artists WHERE id=?", (o["id"],))
+            jdb.log_event(con, "artistnames", "merge_artist", {"id": o["id"], "name": old, "follow": o["follow"]},
+                          {"id": n["id"], "name": new, "why": "одно имя в двух написаниях"})
+            print("   пульт: «%s» влит в «%s»" % (old, new))
         tmp = FINAL + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(final, f, ensure_ascii=False, indent=1)
