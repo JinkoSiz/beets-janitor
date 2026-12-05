@@ -27,8 +27,9 @@ incoming шли только импорт, postimport, verify --new и копи�
   файлов. Не ждёт, если какой-то релиз уже доехал (follow.py кладёт его в
   finish_pending) или свежее лежит дольше WAIT_MIN минут.
 
-В конце — строка в Telegram по доехавшим релизам: «готово, можно слушать»,
-с именем гостя, если заявка его. Navidrome подхватывает перемены сам
+В конце — строка в Telegram по доехавшим новинкам (вышли не раньше
+notify_new_days дней назад): «новинки, можно слушать», с именем гостя, если
+заявка его. Остальное доехавшее в Telegram не пишется. Navidrome подхватывает перемены сам
 (watcher), отдельное сканирование не нужно.
 
 Ночной прогон остаётся страховкой по всей фонотеке.
@@ -153,7 +154,7 @@ def flush_digest(con, force=False):
     if not (force or idle or time.time() - last >= every):
         return 0
     n = len(digest)
-    head = "beets: готово, можно слушать — %d %s" % (n, plural(n, "релиз", "релиза", "релизов"))
+    head = "beets: новинки, можно слушать — %d %s" % (n, plural(n, "релиз", "релиза", "релизов"))
     if idle:
         head += " (в работе больше ничего нет)"
     body = digest[:DIGEST_LINES] + (["…и ещё %d" % (n - DIGEST_LINES)] if n > DIGEST_LINES else [])
@@ -166,17 +167,24 @@ def flush_digest(con, force=False):
 
 def announce(con, ids):
     """«Готово, можно слушать» по релизам, ставшим «в фонотеке»: в сводку,
-    уходит она через flush_digest."""
+    уходит она через flush_digest. Только новинки — релизы, вышедшие не раньше
+    notify_new_days дней назад: о докачанном старом, дополненных альбомах и
+    заявках на дискографию владелец знать не хочет (2026-12-05)."""
+    days = int(jdb.setting(con, "notify_new_days") or 14)
+    cutoff = time.strftime("%Y-%m-%d", time.localtime(time.time() - days * 86400))
     lines = []
     for rid in ids:
-        r = con.execute("SELECT r.title, r.status, a.name AS artist FROM releases r "
+        r = con.execute("SELECT r.title, r.status, r.release_date, r.type, a.name AS artist FROM releases r "
                         "LEFT JOIN artists a ON a.id=r.artist_id WHERE r.id=?", (rid,)).fetchone()
         if r is None or r["status"] != "in_library":
             continue
+        if (r["release_date"] or "") < cutoff:
+            continue
         who = [g[0] for g in con.execute("SELECT DISTINCT guest FROM requests WHERE release_id=? ORDER BY guest",
                                          (rid,))]
-        lines.append("• %s — %s%s" % (r["artist"] or "?", r["title"],
-                                      " (заявка: %s)" % ", ".join(who) if who else ""))
+        lines.append("• %s — %s%s, %s%s" % (r["artist"] or "?", r["title"],
+                                         " (%s)" % r["type"] if r["type"] and r["type"] != "album" else "",
+                                         r["release_date"], " (заявка: %s)" % ", ".join(who) if who else ""))
     if lines and not DRY:
         digest = jdb.loads(jdb.meta_get(con, "finish_digest"), []) or []
         jdb.meta_set(con, "finish_digest", json.dumps(digest + lines, ensure_ascii=False))

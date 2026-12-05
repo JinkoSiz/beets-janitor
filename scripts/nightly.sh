@@ -333,8 +333,9 @@ nightly() {
   d=$(date '+%F')
   nightly_body 2>&1 | tee -a "$LOGS/$d.log"
   find "$LOGS" -name "*.log" -mtime +30 -delete 2>/dev/null
-  # сводка в Telegram: кладём файл в почтовый ящик уведомлялки, она заберёт
-  if [ -n "$SPOOL_DIR" ] && [ -d "$SPOOL_DIR" ]; then
+  # сводка в Telegram: кладём файл в почтовый ящик уведомлялки, она заберёт.
+  # По умолчанию выключена (notify_nightly): в Telegram — только новинки
+  if [ -n "$SPOOL_DIR" ] && [ -d "$SPOOL_DIR" ] && [ "$(jdb get notify_nightly)" = "1" ]; then
     {
       echo "beets, ночь $d"
       grep "^-- " "$LOGS/$d.log" | tail -20

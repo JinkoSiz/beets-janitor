@@ -501,7 +501,7 @@ def disco_download(request, aid):
         n += 1
     if guest is not None and not titles:
         return toast(HttpResponse(status=204), "Это уже качается или лежит в фонотеке")
-    if guest is not None:
+    if guest is not None and jdb.setting(con, "notify_requests") == "1":
         a = con.execute("SELECT coalesce(deezer_name, name) FROM artists WHERE id=?", (aid,)).fetchone()
         data.notify("beets: %s скачивает %s — %s%s" % (
             guest, a[0] if a else "?", ", ".join(titles[:5]), " и ещё %d" % (len(titles) - 5) if len(titles) > 5 else ""))
