@@ -1,0 +1,393 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Жанры фонотеки, шаг 1: жанр релиза из API и отчёт «было → стало».
+
+Договорено с хозяином 2026-11-30 (лаборатория на 280 треках, Server/Лог):
+- жанр берётся у релиза (альбома или сингла), а не у исполнителя: разные
+  альбомы одного исполнителя расходятся, если они из разных миров;
+- источники по порядку: Discogs (стили ставят люди, со звуком совпал на 91%,
+  есть Phonk, Cloud Rap, Post-Punk), Deezer (жанр альбома, крупный, 89%),
+  теги альбома на Last.fm (71%) — только когда первые два молчат;
+- всё сводится к короткому списку MID (около 24 жанров), на дорожке один-два;
+- модель по звуку (effnet) — шаг 2, только для того, что API не нашёл;
+- в файлы и в базу beets ничего не пишется, пока хозяин не скажет OK.
+
+Здесь только чтение: library.db — на чтение, ответы API — в кэш
+JANITOR_DIR/genres-api.db (прогон можно прервать и продолжить), итог:
+  JANITOR_DIR/genres-report.txt     отчёт «было → стало»
+  JANITOR_DIR/genres-proposed.json  по дорожке: предложенные жанры и откуда
+
+  genres.py --api [--limit N]   пройти API по релизам, которых нет в кэше
+  genres.py --report            только собрать отчёт из кэша
+
+Discogs: нужен DISCOGS_TOKEN в окружении, не чаще 60 запросов в минуту.
+"""
+import collections
+import json
+import os
+import re
+import sqlite3
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import requests  # noqa: E402
+
+import discography as disco  # noqa: E402
+import env  # noqa: E402
+
+FLAGS = {"--api", "--report", "--limit"}
+LASTFM_KEY = "2dc3914abf35f0d9c92d97d8f8e42b43"   # ключ приложения beets (beets.plugins.LASTFM_KEY)
+DG_TOKEN = os.environ.get("DISCOGS_TOKEN", "")
+DG_PAUSE = 1.05       # Discogs: 60 запросов в минуту с токеном
+LF_PAUSE = 0.25       # Last.fm: не чаще 5 в секунду
+LF_MIN = 10           # тег альбома слабее (из 100) — шум
+CACHE = os.path.join(env.JANITOR_DIR, "genres-api.db")
+REPORT = os.path.join(env.JANITOR_DIR, "genres-report.txt")
+PROPOSED = os.path.join(env.JANITOR_DIR, "genres-proposed.json")
+VA = {"various artists", "various", "va", "сборник", "разные исполнители", "v a"}
+UA = {"User-Agent": "beets-janitor/1.0 +https://github.com/JinkoSiz/beets-janitor"}
+
+# Список жанров, которые увидит Navidrome (из лаборатории; правится по отчёту)
+MID = ["Hip-Hop", "Cloud Rap", "Trap", "Phonk", "Horrorcore", "Drill", "Electronic", "House", "Techno",
+       "Drum & Bass", "Dubstep", "Synthwave", "Rock", "Alternative/Indie", "Punk", "Post-Punk", "Metal", "Pop",
+       "R&B", "Reggae", "Jazz/Blues", "Chanson/Folk", "Classical", "Soundtrack"]
+GENERIC = {"Hip-Hop", "Electronic", "Rock", "Pop"}   # общие: уточнённый стиль идёт первым
+
+# стиль Discogs (и тег Last.fm) -> наш жанр
+STYLE_MID = {
+    "cloud rap": "Cloud Rap", "emo rap": "Cloud Rap", "trap": "Trap", "phonk": "Phonk", "drift phonk": "Phonk",
+    "horrorcore": "Horrorcore", "drill": "Drill", "uk drill": "Drill",
+    "house": "House", "deep house": "House", "tech house": "House", "euro house": "House",
+    "progressive house": "House", "acid house": "House", "electro house": "House", "hip-house": "House",
+    "techno": "Techno", "minimal techno": "Techno", "hard techno": "Techno", "tech trance": "Techno",
+    "drum n bass": "Drum & Bass", "drum and bass": "Drum & Bass", "jungle": "Drum & Bass", "halftime": "Drum & Bass",
+    "dubstep": "Dubstep", "bass music": "Dubstep", "synthwave": "Synthwave", "vaporwave": "Synthwave",
+    "post-punk": "Post-Punk", "new wave": "Post-Punk", "coldwave": "Post-Punk", "darkwave": "Post-Punk",
+    "goth rock": "Post-Punk", "indie rock": "Alternative/Indie", "alternative rock": "Alternative/Indie",
+    "indie pop": "Alternative/Indie", "lo-fi": "Alternative/Indie", "shoegaze": "Alternative/Indie",
+    "dream pop": "Alternative/Indie", "chanson": "Chanson/Folk", "folk": "Chanson/Folk",
+    # теги Last.fm
+    "hip-hop": "Hip-Hop", "hip hop": "Hip-Hop", "rap": "Hip-Hop", "russian rap": "Hip-Hop", "rusrap": "Hip-Hop",
+    "русский рэп": "Hip-Hop", "electronic": "Electronic", "electronica": "Electronic", "rock": "Rock",
+    "russian rock": "Rock", "русский рок": "Rock", "metal": "Metal", "heavy metal": "Metal", "punk": "Punk",
+    "punk rock": "Punk", "pop": "Pop", "russian pop": "Pop", "rnb": "R&B", "r&b": "R&B", "soul": "R&B",
+    "reggae": "Reggae", "jazz": "Jazz/Blues", "blues": "Jazz/Blues", "classical": "Classical",
+    "soundtrack": "Soundtrack", "indie": "Alternative/Indie", "alternative": "Alternative/Indie",
+    "шансон": "Chanson/Folk", "russian chanson": "Chanson/Folk",
+}
+METAL = ("metal", "thrash", "doom", "grindcore", "sludge", "deathcore", "speed", "power", "stoner", "djent")
+PUNK = ("punk", "hardcore", "oi", "emo", "crust", "ska")
+PARENT = {"Hip Hop": "Hip-Hop", "Electronic": "Electronic", "Rock": "Rock", "Pop": "Pop", "Latin": "Pop",
+          "Funk / Soul": "R&B", "Jazz": "Jazz/Blues", "Blues": "Jazz/Blues", "Reggae": "Reggae",
+          "Folk, World, & Country": "Chanson/Folk", "Classical": "Classical", "Stage & Screen": "Soundtrack"}
+DEEZER = {"rap/hip hop": "Hip-Hop", "rap": "Hip-Hop", "hip hop": "Hip-Hop", "electro": "Electronic",
+          "dance": "Electronic", "techno/house": "Electronic", "dubstep": "Dubstep", "alternative": "Alternative/Indie",
+          "rock": "Rock", "metal": "Metal", "pop": "Pop", "r&b": "R&B", "soul & funk": "R&B", "reggae": "Reggae",
+          "jazz": "Jazz/Blues", "blues": "Jazz/Blues", "folk": "Chanson/Folk", "chanson": "Chanson/Folk",
+          "films/games": "Soundtrack", "classical": "Classical", "latin music": "Pop", "indie pop": "Alternative/Indie",
+          "indie rock": "Alternative/Indie"}
+
+
+def style_mid(genre, style):
+    s = (style or "").lower()
+    if s in STYLE_MID:
+        return STYLE_MID[s]
+    words = set(re.findall(r"[a-z]+", s))
+    if genre == "Rock" and words & set(METAL) or "metal" in words:
+        return "Metal"
+    if genre == "Rock" and words & set(PUNK):     # словами: «Noise» — не «oi»
+        return "Punk"
+    return None
+
+
+def ordered(mids):
+    """Без повторов; уточнённые стили раньше общих; не больше двух."""
+    seen = []
+    for m in mids:
+        if m and m not in seen:
+            seen.append(m)
+    fine = [m for m in seen if m not in GENERIC]
+    return (fine + [m for m in seen if m in GENERIC])[:2]
+
+
+def from_discogs(d):
+    genres, styles = d.get("genre") or [], d.get("style") or []
+    mids = [style_mid(g, s) for s in styles for g in (genres or [""])]
+    mids += [PARENT.get(g) for g in genres]
+    if "Rock" in genres and not any(m in ("Metal", "Punk", "Post-Punk", "Alternative/Indie") for m in mids if m):
+        mids.append("Rock")
+    return ordered(mids)
+
+
+def from_deezer(names):
+    return ordered([DEEZER.get(n.casefold()) for n in names])
+
+
+def from_lastfm(tags):
+    return ordered([STYLE_MID.get(n.casefold()) for n, w in tags if w >= LF_MIN])
+
+
+# ---------------------------------------------------------------- кэш
+def cache_db():
+    con = sqlite3.connect(CACHE, timeout=30, isolation_level=None)
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("CREATE TABLE IF NOT EXISTS api (src TEXT, key TEXT, value TEXT, at REAL, PRIMARY KEY (src, key))")
+    return con
+
+
+def cached(con, src, key, fn):
+    row = con.execute("SELECT value FROM api WHERE src=? AND key=?", (src, key)).fetchone()
+    if row is not None:
+        return json.loads(row[0])
+    v = fn()
+    if v is not None:   # None — сбой сети: не кэшируем, спросим в следующий раз
+        con.execute("INSERT OR REPLACE INTO api VALUES (?,?,?,?)", (src, key, json.dumps(v, ensure_ascii=False),
+                                                                     time.time()))
+    return v
+
+
+# ---------------------------------------------------------------- источники
+_s = requests.Session()
+_last = {"dg": 0.0, "lf": 0.0}
+
+
+def _get(url, params, pace_key, pace, tries=4):
+    for i in range(tries):
+        wait = _last[pace_key] + pace - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        _last[pace_key] = time.monotonic()
+        try:
+            r = _s.get(url, params=params, timeout=(5, 20), headers=UA)
+        except Exception:
+            time.sleep(3 * (i + 1))
+            continue
+        if r.status_code == 200:
+            try:
+                return r.json()
+            except Exception:
+                return None
+        if r.status_code == 429:
+            time.sleep(60)            # Discogs: окно минутное
+            continue
+        if r.status_code in (400, 404):
+            return {}
+        time.sleep(3 * (i + 1))
+    return None
+
+
+def same_artist(ours, theirs):
+    """Тот же исполнитель в ответе Discogs («Кровосток - Река» / «Krovostok»)? Защита от тёзок."""
+    a = disco.skeleton(ours)
+    for name in re.split(r"\s*(?:,|&|\+|/| feat\.? | ft\.? | x )\s*", theirs or "", flags=re.I):
+        b = disco.skeleton(re.sub(r"\s*\(\d+\)$", "", name))   # «Face (12)» — номер тёзки в Discogs
+        if a and b and (a == b or (len(a) >= 5 and (a in b or b in a))):
+            return True
+    return False
+
+
+def discogs(con, artist, release):
+    """Жанры и стили релиза: мастер, релиз, затем свободный поиск (синглы, расхождения названий)."""
+    def f():
+        tries = [{"artist": artist, "release_title": release, "type": "master"},
+                 {"artist": artist, "release_title": release, "type": "release"},
+                 {"q": "%s %s" % (artist, release), "type": "release"}]
+        for p in tries:
+            p.update(per_page=5, token=DG_TOKEN)
+            js = _get("https://api.discogs.com/database/search", p, "dg", DG_PAUSE)
+            if js is None:
+                return None
+            for res in js.get("results") or []:
+                who, _, title = str(res.get("title") or "").partition(" - ")
+                if not same_artist(artist, who):
+                    continue
+                a, b = disco.skeleton(release), disco.skeleton(title)
+                if "q" in p and a[:12] not in b:
+                    continue       # свободный поиск — только с похожим названием
+                if a and b and a[:6] not in b and b[:6] not in a:
+                    continue       # и в обычном названия хоть началом сходятся
+                return {"genre": res.get("genre") or [], "style": res.get("style") or [],
+                        "title": res.get("title"), "id": res.get("id"), "type": res.get("type"),
+                        "how": "q" if "q" in p else p["type"]}
+        return {}
+    return cached(con, "discogs", "%s|%s" % (artist, release), f)
+
+
+def deezer(con, artist, release):
+    def f():
+        js = disco.deezer("search/album", q='artist:"%s" album:"%s"' % (artist, release), limit=5)
+        if js is None:
+            return None
+        for a in js.get("data") or []:
+            if same_artist(artist, (a.get("artist") or {}).get("name")):
+                full = disco.deezer("album/%s" % a["id"]) or {}
+                return [g["name"] for g in ((full.get("genres") or {}).get("data") or [])]
+        return []
+    return cached(con, "deezer", "%s|%s" % (artist, release), f)
+
+
+def lastfm(con, artist, release):
+    def f():
+        js = _get("https://ws.audioscrobbler.com/2.0/", {"method": "album.gettoptags", "artist": artist,
+                  "album": release, "autocorrect": 1, "api_key": LASTFM_KEY, "format": "json"}, "lf", LF_PAUSE)
+        if js is None:
+            return None
+        t = ((js or {}).get("toptags") or {}).get("tag") or []
+        t = [t] if isinstance(t, dict) else t
+        return [(x["name"], int(x.get("count") or 0)) for x in t][:10]
+    return cached(con, "lastfm", "%s|%s" % (artist, release), f)
+
+
+# ---------------------------------------------------------------- фонотека
+def lead(albumartist, artist):
+    """Чей релиз: исполнитель альбома, у сборника — дорожки; без фитов."""
+    n = albumartist if albumartist and disco.norm_name(albumartist) not in VA else artist
+    return disco.primary_artist(n) or n or ""
+
+
+def releases():
+    """{(исполнитель, релиз): [дорожки]} — альбомы beets и одиночные дорожки."""
+    con = sqlite3.connect("file:%s?mode=ro" % env.LIBRARY_DB, uri=True, timeout=30)
+    con.row_factory = sqlite3.Row
+    out = collections.defaultdict(list)
+    for r in con.execute("SELECT i.id, i.artist, i.albumartist, i.title, i.album, i.genres, i.album_id, "
+                         "a.albumartist AS a_artist, a.album AS a_album FROM items i "
+                         "LEFT JOIN albums a ON a.id = i.album_id"):
+        if r["album_id"] is not None:
+            who, rel = lead(r["a_artist"] or r["albumartist"], r["artist"]), r["a_album"] or r["album"]
+        else:
+            who, rel = lead(r["albumartist"], r["artist"]), r["album"] or r["title"]
+        # хвост версии мешает поиску: «Альбом (Deluxe Edition)», «Трек - Remix»
+        rel = re.sub(r"\s*[\(\[][^\)\]]*(?:edition|deluxe|remaster|version|издание)[^\)\]]*[\)\]]", "",
+                     str(rel or ""), flags=re.I).strip()
+        out[(str(who).strip(), rel)].append({"id": r["id"], "artist": r["artist"], "title": r["title"],
+                                             "genres": r["genres"] or ""})
+    con.close()
+    return out
+
+
+def lookup(con, artist, release, net=True):
+    """(жанры, источник, сырое) по релизу; net=False — только из кэша."""
+    def get(fn, src):
+        if net:
+            return fn(con, artist, release)
+        row = con.execute("SELECT value FROM api WHERE src=? AND key=?", (src, "%s|%s" % (artist, release))).fetchone()
+        return json.loads(row[0]) if row else None
+    if not artist or not release:
+        return [], None, None
+    dg = get(discogs, "discogs")
+    if dg and from_discogs(dg):
+        return from_discogs(dg), "discogs", (dg.get("style") or dg.get("genre"))
+    dz = get(deezer, "deezer")
+    if dz and from_deezer(dz):
+        return from_deezer(dz), "deezer", dz
+    lf = get(lastfm, "lastfm")
+    if lf and from_lastfm(lf):
+        return from_lastfm(lf), "lastfm", [n for n, w in lf if w >= LF_MIN][:5]
+    return [], None, None
+
+
+def api_pass(limit=None):
+    if not DG_TOKEN:
+        sys.exit("нет DISCOGS_TOKEN")
+    con = cache_db()
+    rels = releases()
+    keys = sorted(rels, key=lambda k: -len(rels[k]))     # сначала большие релизы
+    todo = [k for k in keys if con.execute("SELECT 1 FROM api WHERE src='discogs' AND key=?",
+                                           ("%s|%s" % k,)).fetchone() is None]
+    print("релизов %d, дорожек %d; без ответа Discogs в кэше: %d" % (len(rels), sum(map(len, rels.values())),
+                                                                    len(todo)), flush=True)
+    t0, found = time.time(), collections.Counter()
+    for n, (artist, release) in enumerate(todo[:limit] if limit else todo, 1):
+        _, src, _ = lookup(con, artist, release)
+        found[src or "—"] += 1
+        if n % 50 == 0:
+            el = time.time() - t0
+            print("%s %d/%d, %.1f с на релиз, осталось ~%d мин; %s" % (
+                time.strftime("%H:%M"), n, len(todo), el / n, el / n * (len(todo) - n) / 60,
+                dict(found)), flush=True)
+    print("готово за %d мин: %s" % ((time.time() - t0) / 60, dict(found)), flush=True)
+
+
+# ---------------------------------------------------------------- отчёт
+def split_old(v):
+    return [p.strip() for p in re.split(r"\s*(?:\\␀|\x00|;|,)\s*", str(v or "")) if p.strip()]
+
+
+def report():
+    con = cache_db()
+    rels = releases()
+    prop, out = {}, []
+    w = out.append
+    by_src, by_genre, change, unmapped = collections.Counter(), collections.Counter(), collections.Counter(), \
+        collections.Counter()
+    artists = collections.defaultdict(lambda: {"n": 0, "old": collections.Counter(), "new": collections.Counter()})
+    total = 0
+    for (artist, release), items in rels.items():
+        new, src, raw = lookup(con, artist, release, net=False)
+        dg = con.execute("SELECT value FROM api WHERE src='discogs' AND key=?", ("%s|%s" % (artist, release),)
+                         ).fetchone()
+        if dg:
+            d = json.loads(dg[0])
+            for s in (d.get("style") or []):
+                if not style_mid((d.get("genre") or [""])[0], s) and s not in ("Hardcore Hip-Hop", "Pop Rap",
+                                                                                "Gangsta", "Conscious", "Thug Rap"):
+                    unmapped[s] += len(items)
+        for it in items:
+            total += 1
+            by_src[src or "нет данных"] += 1
+            old = split_old(it["genres"])
+            for g in new:
+                by_genre[g] += 1
+            change[(" / ".join(old[:2]) or "—", " / ".join(new) or "нет данных → модель")] += 1
+            a = artists[artist]
+            a["n"] += 1
+            a["old"][" / ".join(old[:2]) or "—"] += 1
+            a["new"][" / ".join(new) or "?"] += 1
+            if new:
+                prop[it["id"]] = {"genres": new, "src": src, "raw": raw}
+    json.dump(prop, open(PROPOSED, "w", encoding="utf-8"), ensure_ascii=False)
+    asked = con.execute("SELECT count(*) FROM api WHERE src='discogs'").fetchone()[0]
+
+    w("Жанры: пробный проход API, %s. В файлах ничего не менялось." % time.strftime("%Y-%m-%d %H:%M"))
+    w("Релизов %d (спрошено в Discogs: %d), дорожек %d." % (len(rels), asked, total))
+    w("")
+    w("== Откуда жанр (дорожек)")
+    for s, k in by_src.most_common():
+        w("  %-14s %6d  %3d%%" % (s, k, 100 * k // max(1, total)))
+    w("")
+    w("== Сколько дорожек получит жанр (жанр может стоять вторым)")
+    for g in MID:
+        w("  %-18s %6d" % (g, by_genre[g]))
+    w("")
+    w("== Было → стало: самые частые переходы (дорожек)")
+    for (a, b), k in change.most_common(60):
+        w("  %5d  %-34s → %s" % (k, a[:34], b))
+    w("")
+    w("== Исполнители (60 самых больших): было → стало")
+    for name, a in sorted(artists.items(), key=lambda x: -x[1]["n"])[:60]:
+        w("  %-24s %4d  было: %-40s стало: %s" % (
+            name[:24], a["n"], ", ".join("%s×%d" % kv for kv in a["old"].most_common(2))[:40],
+            ", ".join("%s×%d" % kv for kv in a["new"].most_common(3))))
+    w("")
+    w("== Стили Discogs, которые не легли в список (дорожек) — кандидаты в синонимы или новые жанры")
+    for s, k in unmapped.most_common(40):
+        w("  %5d  %s" % (k, s))
+    open(REPORT, "w", encoding="utf-8").write("\n".join(out) + "\n")
+    print("\n".join(out[:45]))
+
+
+def main():
+    args = sys.argv[1:]
+    if not args or any(a not in FLAGS and not a.isdigit() for a in args):
+        sys.exit(__doc__)
+    if "--api" in args:
+        lim = int(args[args.index("--limit") + 1]) if "--limit" in args else None
+        api_pass(lim)
+    report()
+
+
+if __name__ == "__main__":
+    main()
