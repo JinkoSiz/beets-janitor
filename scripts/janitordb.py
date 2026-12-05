@@ -399,13 +399,18 @@ def enqueue(con, kind, payload=None, review_id=None):
     return cur.lastrowid
 
 
-def take_pending(con, limit=1):
+def take_pending(con, limit=1, kinds=None, exclude=None):
     """Забрать действия, помечая каждое running непосредственно перед работой.
 
     По умолчанию захватываем только одно: если внешний timeout убьёт
     apply_actions.py, остальные останутся pending, а не зависнут running.
     Записи старше 35 минут остались от убитого обработчика (его лимит — 30
     минут); завершаем их ошибкой, чтобы следующий цикл не ждал их вечно.
+
+    kinds / exclude — только эти виды или все, кроме этих: с 2026-12-05
+    заявки на скачивание забирает свой цикл отправки, остальное — сторож.
+    Обработчиков два, поэтому действие наше, только если пометка running
+    прошла у нас (rowcount), а не у соседа между SELECT и UPDATE.
     """
     stale = (datetime.datetime.now() - datetime.timedelta(minutes=35)).isoformat(timespec="seconds")
     orphaned = con.execute("SELECT * FROM actions WHERE status='running' AND started_at<?", (stale,)).fetchall()
@@ -419,11 +424,21 @@ def take_pending(con, limit=1):
             if release_id is not None:
                 con.execute("UPDATE releases SET status='failed', note=? WHERE id=? AND status='queued'",
                             (result, int(release_id)))
-    rows = con.execute("SELECT * FROM actions WHERE status='pending' ORDER BY id LIMIT ?", (limit,)).fetchall()
+    where, args = "status='pending'", []
+    if kinds:
+        where += " AND kind IN (%s)" % ",".join("?" * len(kinds))
+        args += list(kinds)
+    if exclude:
+        where += " AND kind NOT IN (%s)" % ",".join("?" * len(exclude))
+        args += list(exclude)
+    rows = con.execute("SELECT * FROM actions WHERE %s ORDER BY id LIMIT ?" % where, args + [limit]).fetchall()
+    taken = []
     for r in rows:
-        con.execute("UPDATE actions SET status='running', started_at=? WHERE id=? AND status='pending'",
-                    (now(), r["id"]))
-    return rows
+        cur = con.execute("UPDATE actions SET status='running', started_at=? WHERE id=? AND status='pending'",
+                          (now(), r["id"]))
+        if cur.rowcount == 1:
+            taken.append(r)
+    return taken
 
 
 def finish_action(con, action_id, ok, result=None):
@@ -482,6 +497,8 @@ DEFAULTS = {
     "notify_new_days": "14",     # в Telegram пишем только о новинках: релиз вышел не раньше стольких дней назад
     "notify_nightly": "0",       # ночная сводка в Telegram (владелец 2026-12-05: не нужна)
     "notify_requests": "0",      # «гость скачивает …» в Telegram (то же)
+    "submit_parallel": "1",      # заявки в downtify — своим циклом, параллельно разбору incoming
+    "submit_inflight": "80",     # цикл отправки ждёт, пока в downtify столько песен в очереди и в работе
     "guest_artists_day": "10",  # исполнителей в день у гостя пульта; релизов у каждого — сколько угодно
     "auto_resolve": "1",        # autoresolve.py: закрывать однозначные вопросы пульта самому
     "autoresolve_limit": "400",  # запросов к AcoustID за прогон

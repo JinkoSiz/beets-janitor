@@ -331,7 +331,11 @@ nightly_body() {
 nightly() {
   mkdir -p "$LOGS"
   d=$(date '+%F')
+  # цикл отправки на время ночной работы ждёт, как ждал и раньше, когда
+  # отправку делал основной круг: YouTube в это время нужен цензуре
+  touch "$NIGHTLY_FLAG"
   nightly_body 2>&1 | tee -a "$LOGS/$d.log"
+  rm -f "$NIGHTLY_FLAG"
   find "$LOGS" -name "*.log" -mtime +30 -delete 2>/dev/null
   # сводка в Telegram: кладём файл в почтовый ящик уведомлялки, она заберёт.
   # По умолчанию выключена (notify_nightly): в Telegram — только новинки
@@ -398,11 +402,30 @@ watch_downloads() {
   return 0
 }
 
+# Цикл отправки (2026-12-05): заявки на скачивание уходят в downtify сами по
+# себе, параллельно разбору incoming. Раньше их слал основной круг, и пока шёл
+# импорт (до 2 ч), заявки стояли: 90% ждали отправки до 145 мин при самой
+# отправке за секунды. Фонотеку этот цикл не трогает; темп держит
+# apply_actions.py --downloads (не больше submit_inflight песен в downtify).
+# submit_parallel=0 в пульте — всё снова одним кругом.
+NIGHTLY_FLAG=$JDIR/.nightly-running
+rm -f "$NIGHTLY_FLAG"     # остался от прерванной ночи — иначе отправка встала бы навсегда
+submit_loop() {
+  while true; do
+    if [ ! -f "$NIGHTLY_FLAG" ] && [ -f "$SCRIPTS"/apply_actions.py ]; then
+      run 1800 python3 "$SCRIPTS"/apply_actions.py --downloads
+    fi
+    sleep 20
+  done
+}
+submit_loop &
+
 while true; do
   # решения из пульта: пульт сам файлы не трогает, он кладёт действие в
-  # очередь, а выполняем его мы — единственный, кто пишет в библиотеку
+  # очередь, а выполняем его мы — единственный, кто пишет в библиотеку.
+  # Заявки на скачивание забирает цикл отправки выше
   if [ -f "$SCRIPTS"/apply_actions.py ]; then
-    run 1800 python3 "$SCRIPTS"/apply_actions.py
+    run 1800 python3 "$SCRIPTS"/apply_actions.py --no-downloads
   fi
 
   cur=$(snapshot)

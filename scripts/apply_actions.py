@@ -32,6 +32,18 @@
   run         {"what": "nightly"}
               запустить ночную работу на следующем цикле
 
+Два обработчика (с 2026-12-05). Заявки download забирает отдельный цикл
+отправки сторожа (--downloads), остальное — основной круг (--no-downloads).
+Раньше всё шло одним кругом, и пока сторож разбирал incoming (до 2 ч),
+заявки стояли: за 10 дней 90% заявок ждали отправки до 145 мин, хотя сама
+отправка занимает секунды. Цикл отправки библиотеку не трогает и не шлёт
+новое, пока в downtify submit_inflight песен в очереди и в работе — ровный
+темп вместо пачек. submit_parallel=0 возвращает всё в один круг.
+
+  apply_actions.py                 всё (ручной запуск)
+  apply_actions.py --no-downloads  всё, кроме download (основной круг)
+  apply_actions.py --downloads     только download (цикл отправки)
+
 Безопасность. Пульт смотрит в интернет, и захваченный пульт не должен
 получить возможность двигать произвольные файлы. Поэтому каждый путь
 сверяется: трогаем только то, что лежит внутри фонотеки или карантина, а
@@ -496,8 +508,26 @@ HANDLERS = {
 BUDGET = 20 * 60
 
 
-def process_actions():
+def downtify_busy(con):
+    """В downtify уже submit_inflight песен в очереди и в работе — новое не шлём.
+    downtify не отвечает — не мешаем: download.release сам пометит отказ."""
+    limit = int(jdb.setting(con, "submit_inflight") or 80)
+    try:
+        import requests
+        q = requests.get(env.DOWNTIFY_URL + "/api/queue", timeout=15).json()
+    except Exception:
+        return False
+    n = sum(1 for i in q if isinstance(i, dict) and i.get("status") in ("queued", "downloading"))
+    return n >= limit
+
+
+def process_actions(mode=None):
     con = jdb.connect()
+    parallel = jdb.setting(con, "submit_parallel") == "1"
+    if mode == "downloads" and not parallel:
+        return            # отправку делает основной круг
+    kinds = ("download",) if mode == "downloads" else None
+    exclude = ("download",) if mode == "no-downloads" and parallel else None
     lib = None
     ok = bad = 0
     started = time.monotonic()
@@ -508,13 +538,16 @@ def process_actions():
         if time.monotonic() - started > BUDGET:
             print("-- очередь пульта: %d мин вышли, остальное на следующем цикле" % (BUDGET // 60))
             break
+        if kinds and downtify_busy(con):
+            break             # молча: цикл отправки заглядывает каждые 20 с
         # Захватываем следующее действие только после завершения предыдущего.
         # Если сторож убьёт этот процесс по общему таймауту, в running останется
         # максимум текущее действие, а вся остальная очередь сохранится pending.
-        rows = jdb.take_pending(con)
+        rows = jdb.take_pending(con, kinds=kinds, exclude=exclude)
         if not rows:
             break
-        if lib is None:
+        # загрузке фонотека не нужна: download только шлёт заявки в downtify
+        if lib is None and any(r["kind"] != "download" for r in rows):
             lib = open_library()
         for r in rows:
             handler = HANDLERS.get(r["kind"])
@@ -534,7 +567,8 @@ def process_actions():
                 bad += 1
                 print("!! действие %d %s упало: %s" % (r["id"], r["kind"], e))
     if ok or bad:
-        print("-- действий из пульта: выполнено %d, не выполнено %d" % (ok, bad))
+        print("-- %s: выполнено %d, не выполнено %d"
+              % ("заявок в downtify" if kinds else "действий из пульта", ok, bad))
 
 
 def main():
@@ -542,13 +576,20 @@ def main():
     # Она не даёт ручному запуску пересечься с циклом сторожа и случайно
     # пометить ещё выполняемое действие как зависшее.
     import fcntl
-    lock_path = os.path.join(os.path.dirname(env.JANITOR_DB), "apply_actions.lock")
+    args = sys.argv[1:]
+    if any(a not in ("--downloads", "--no-downloads") for a in args) or len(args) > 1:
+        sys.exit(__doc__)
+    mode = args[0][2:] if args else None
+    # у цикла отправки своя блокировка: два обработчика работают одновременно,
+    # действие между ними делит take_pending
+    lock_path = os.path.join(os.path.dirname(env.JANITOR_DB),
+                             "apply_actions-dl.lock" if mode == "downloads" else "apply_actions.lock")
     with open(lock_path, "a+") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-        process_actions()
+        process_actions(mode)
 
 
 if __name__ == "__main__":

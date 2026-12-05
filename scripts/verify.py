@@ -76,9 +76,38 @@ BROWSER = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 MB_AGENT = {"User-Agent": "beets-janitor/1.0 (https://github.com/JinkoSiz/beets-janitor)"}
 
 
-def get(url, headers=None, **kw):
+# Превью Deezer (dzcdn.net) в compose стоят в NO_PROXY, но напрямую часть
+# узлов CDN виснет посреди файла: 2026-12-05 два превью из пяти оборвались
+# через 20 с, а через прокси все пять пришли за 0.3–0.6 с. Разбор дискографии
+# Oxxxymiron шёл из-за этого 10 минут, по 25 с на превью. Как с API Deezer
+# в sitecustomize.py: напрямую с короткими таймаутами, при сбое — через
+# прокси, и следующие DZCDN_VIA_PROXY секунд все превью (во всех скриптах)
+# сразу через прокси.
+DZCDN_VIA_PROXY = 1800
+_PROXY = os.environ.get("DEEZER_PROXY") or os.environ.get("HTTPS_PROXY") or ""
+
+
+def _pause_api():
     try:
-        r = requests.get(url, timeout=30, headers=headers or BROWSER, **kw)
+        import sitecustomize as sc
+        return sc._host_paused, sc._host_pause
+    except Exception:
+        return (lambda host: False), (lambda host, sec, why: None)
+
+
+def get(url, headers=None, **kw):
+    headers = headers or BROWSER
+    if ".dzcdn.net/" in url and _PROXY and "proxies" not in kw:
+        paused, pause = _pause_api()
+        if not paused("dzcdn-direct"):
+            try:
+                r = requests.get(url, timeout=(4, 8), headers=headers, **kw)
+                return r if r.status_code == 200 else None
+            except Exception:
+                pause("dzcdn-direct", DZCDN_VIA_PROXY, "превью напрямую не пришло, иду через прокси")
+        kw["proxies"] = {"https": _PROXY, "http": _PROXY}
+    try:
+        r = requests.get(url, timeout=30, headers=headers, **kw)
         return r if r.status_code == 200 else None
     except Exception:
         return None

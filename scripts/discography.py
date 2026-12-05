@@ -49,8 +49,10 @@ import os
 import re
 import sqlite3
 import sys
+import threading
 import time
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -59,13 +61,22 @@ import requests  # noqa: E402
 import env  # noqa: E402
 
 API = "https://api.deezer.com/"
-PAUSE = 0.15            # у Deezer потолок 50 запросов за 5 секунд
+# У Deezer потолок 50 запросов за 5 секунд. Раньше запросы шли по одному с
+# паузой 0.15 с после каждого и новым соединением на каждый (через прокси —
+# новое TLS-рукопожатие); дискография Oxxxymiron разбиралась больше 9 минут.
+# С 2026-12-05: одна сессия (соединение переиспользуется), треки релизов
+# тянутся в WORKERS потоков, а темп общий на все потоки — не чаще запроса в
+# RATE секунд (≈45 за 5 с, с запасом до потолка)
+RATE = 0.11
+WORKERS = 4
 # Напрямую Deezer под нагрузкой режет домашний IP: вместо JSON — страница 403
 # или молчание до таймаута (2026-11-30, пока шли 500 заявок: 6 запросов из
 # 15 сорвались, разбор дискографии шёл по минуте на релиз). Через прокси в то
 # же время — 12 из 12. Поэтому после первого сбоя повтор идёт через прокси.
 PROXY = os.environ.get("DEEZER_PROXY") or os.environ.get("HTTPS_PROXY") or ""
-TIMEOUT = 10
+# соединение / ответ: напрямую Deezer, когда режет, молчит до таймаута — ждать
+# соединения 10 с незачем, после сбоя повтор всё равно идёт через прокси
+TIMEOUT = (4, 10)
 LEN_SAME = 3            # секунд: одна и та же запись на разных релизах
 ISRC_SPLIT = re.compile(r"[;,/\s]+")   # в теге бывает несколько ISRC подряд
 TYPE_ORDER = {"album": 0, "ep": 1, "single": 2, "compile": 3}
@@ -199,12 +210,37 @@ def unique(items):
 
 
 # ---------------------------------------------------------------- Deezer
+_session = requests.Session()
+_slot_lock = threading.Lock()
+_next_slot = [0.0]
+
+
+def _wait_slot():
+    """Общий темп запросов к Deezer на все потоки процесса."""
+    with _slot_lock:
+        now = time.monotonic()
+        at = max(now, _next_slot[0])
+        _next_slot[0] = at + RATE
+    if at > now:
+        time.sleep(at - now)
+
+
+def parallel(fn, items):
+    """fn по каждому элементу в WORKERS потоков; результаты — в исходном порядке."""
+    items = list(items)
+    if len(items) < 2:
+        return [fn(x) for x in items]
+    with ThreadPoolExecutor(WORKERS) as ex:
+        return list(ex.map(fn, items))
+
+
 def deezer(path, **params):
     """Запрос к Deezer с повтором при исчерпании квоты. None — не вышло."""
     via = {}
     for attempt in range(4):
+        _wait_slot()
         try:
-            r = requests.get(API + path.lstrip("/"), params=params, timeout=TIMEOUT, **via)
+            r = _session.get(API + path.lstrip("/"), params=params, timeout=TIMEOUT, **via)
             j = r.json()
         except Exception:
             if PROXY and not via:
@@ -219,7 +255,6 @@ def deezer(path, **params):
                 time.sleep(5)
                 continue
             return None
-        time.sleep(PAUSE)
         return j
     return None
 
@@ -436,15 +471,15 @@ def hidden_releases(artist_id, rels):
     if not a.get("name"):
         return []
     have = {str(r.get("id")) for r in rels}
-    out = []
+    hits = []
     for x in (deezer("search/album", q=a["name"], limit=100) or {}).get("data") or []:
         if str((x.get("artist") or {}).get("id")) != str(artist_id) or str(x.get("id")) in have:
             continue
         have.add(str(x["id"]))
-        full = deezer("album/%s" % x["id"])   # в поиске нет даты выхода
-        if full and full.get("release_date"):
-            out.append(full)
-    return out
+        hits.append(x)
+    # в поиске нет даты выхода — полные карточки альбомов, параллельно
+    fulls = parallel(lambda x: deezer("album/%s" % x["id"]), hits)
+    return [f for f in fulls if f and f.get("release_date")]
 
 
 def tracks_of(album_id):
@@ -577,15 +612,19 @@ def resolve(artist_id, artist_name, lib, ok_t=0.85, releases=None, progress=None
     rels = releases if releases is not None else releases_of(artist_id)
     res = Resolver(lib, [artist_name], ok_t)
     out = []
-    for n, r in enumerate(rels, 1):
-        if progress:
-            progress(n, len(rels), r.get("title"))
-        raw = tracks_of(r["id"])
-        tracks = [res.track(t, r) for t in raw]
-        out.append({"provider": "deezer", "provider_id": str(r["id"]), "title": r.get("title"),
-                    "type": r.get("record_type"), "release_date": r.get("release_date"),
-                    "tracks_total": len(tracks), "cover": r.get("cover_medium"), "link": r.get("link"),
-                    "tracks": tracks, "counts": counts(tracks), "feat": is_feat(raw, artist_id)})
+    # треки релизов тянутся заранее в несколько потоков, а разбираются строго
+    # по порядку: вердикт дорожки зависит от уже разобранных релизов
+    with ThreadPoolExecutor(WORKERS) as ex:
+        futs = [ex.submit(tracks_of, r["id"]) for r in rels]
+        for n, (r, fut) in enumerate(zip(rels, futs), 1):
+            if progress:
+                progress(n, len(rels), r.get("title"))
+            raw = fut.result()
+            tracks = [res.track(t, r) for t in raw]
+            out.append({"provider": "deezer", "provider_id": str(r["id"]), "title": r.get("title"),
+                        "type": r.get("record_type"), "release_date": r.get("release_date"),
+                        "tracks_total": len(tracks), "cover": r.get("cover_medium"), "link": r.get("link"),
+                        "tracks": tracks, "counts": counts(tracks), "feat": is_feat(raw, artist_id)})
     return out
 
 
