@@ -249,6 +249,26 @@ def quarantine(it, sim=None, kept=None):
     return "убран [%s] %s" % (it["br"], p)
 
 
+_fill = None
+
+
+def fill_copies():
+    """id дорожек, которые fill.py положил копией в альбом. Дубль файла в
+    другом альбоме — решение хозяина (2026-11-27), такие пары не трогаем:
+    иначе копия «Sad But True» в Blacklist (исходник — сингл, «альбом-
+    пустышка») уходила в карантин каждую ночь, а fill клал её снова —
+    25 раз за неделю (2026-12-05)."""
+    global _fill
+    if _fill is None:
+        try:
+            _fill = {str(r[0]) for r in db().execute(
+                "SELECT item_id FROM events WHERE script='fill' AND op='copy' AND item_id IS NOT NULL")}
+        except Exception as e:
+            print("   !! копии fill не прочитались: %s" % str(e)[:80])
+            _fill = set()
+    return _fill
+
+
 def removable(keep, victim):
     """Можно ли убирать копию.
 
@@ -258,6 +278,8 @@ def removable(keep, victim):
     в той же самой папке, что и остающаяся, либо её альбом — пустышка вида
     "название альбома совпало с названием трека".
     """
+    if keep["id"] in fill_copies() or victim["id"] in fill_copies():
+        return False
     if any(j in victim["path"] for j in LOOSE):
         return True
     if fake_album(victim):

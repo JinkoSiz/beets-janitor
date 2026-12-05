@@ -25,7 +25,15 @@
 
 Шаги 2 и 3 делят ночной бюджет SLOW_TRACKS дорожек: 480 дорожек разом —
 это волна 403 от YouTube (2026-11-20). Пока стоит пауза YouTube или
-Spotify, в очередь ничего не идёт.
+Spotify, в очередь ничего не идёт. Сначала маленькие альбомы; большой
+уходит порциями по бюджету, а не целиком.
+
+Бонусы изданий не дополняются (решение хозяина 2026-12-05): у deluxe,
+box set и т.п. дополняются только дорожки основного альбома — без пометки
+версии, кроме ремастера и приглашённых. Боксы Metallica по 100–150
+концертников, демо и черновых миксов съедали весь ночной бюджет, а
+YouTube их почти не находит. Уже поставленные в очередь бонусы снимаются
+(решение «skip», пометка filled=bonus).
 
 В конце — сводка для Telegram (строки «-- »): сколько дорожек реально нет
 в фонотеке, сверкой с самой фонотекой, а не по пометкам пульта (на
@@ -54,6 +62,9 @@ SLOW_MAX = 12          # всего попыток на релиз, считая
 SLOW_TRACKS = 40       # дорожек в очередь за ночь (медленный повтор + дыры)
 LEN_IN_ALBUM = 6       # секунд: дорожка уже есть в альбоме (кодирование гуляет)
 FILL_TYPES = ("album", "ep", "compile")
+# издание с бонусами: дополняем только основной альбом
+DELUXE = re.compile(r"\bdeluxe\b|\bbox\s*set\b|\bexpanded\b|\banniversary\b|\bedition\b|"
+                    r"\bbonus\b|\bиздани[ея]\b|\bюбилейн", re.I)
 FLAGS = {"--dry", "--release", "--no-copy", "--no-download"}
 
 
@@ -177,6 +188,35 @@ def version_key(title):
         if k:
             keys.append(k)
     return " | ".join(sorted(keys))
+
+
+def bonus(rel, t):
+    """Дорожка из бонусной части издания: релиз deluxe/box set, а у дорожки
+    есть пометка версии (Live, Demo, Rough Mix…)."""
+    return bool(DELUXE.search(str(rel["title"] or ""))) and bool(version_key(t["title"]))
+
+
+def drop_bonus(con, lib, only, stats):
+    """Снять с очереди бонусы, которые fill поставил качать раньше правила."""
+    q = ("SELECT r.*, a.name AS artist, a.deezer_name FROM releases r JOIN artists a ON a.id = r.artist_id "
+         "WHERE r.status IN ('in_library', 'failed', 'queued', 'downloading')")
+    for rel in con.execute(q + (" AND r.id=%d" % int(only) if only else "")).fetchall():
+        if not DELUXE.search(str(rel["title"] or "")):
+            continue
+        rows = [t for t in con.execute("SELECT * FROM release_tracks WHERE release_id=? AND decision='get'",
+                                       (rel["id"],)).fetchall()
+                if (jdb.loads(t["info"], {}) or {}).get("filled") == "download" and bonus(rel, t)]
+        rest = {t["id"] for t in follow.not_arrived(lib, rel, rows)} if rows else set()
+        rows = [t for t in rows if t["id"] in rest]
+        if not rows:
+            continue
+        print("   - бонусы «%s»: снято %d дорожек" % (rel["title"][:50], len(rows)))
+        stats["bonus_dropped"] += len(rows)
+        if DRY:
+            continue
+        for t in rows:
+            con.execute("UPDATE release_tracks SET decision='skip' WHERE id=?", (t["id"],))
+            note_track(con, t, filled="bonus")
 
 
 def track_names(rel, t):
@@ -309,6 +349,10 @@ def fill_albums(con, L, only, copy, stats):
             stats["no_album"] += 1
             continue
         missing = [t for t in rows if (t["decision"] or "") != "skip" and not in_album(t, album)]
+        extra = [t for t in missing if bonus(rel, t)]
+        if extra:
+            stats["bonus"] += len(extra)
+            missing = [t for t in missing if not bonus(rel, t)]
         if not missing:
             continue
         stats["holed"] += 1
@@ -404,15 +448,27 @@ def queue(con, to_get, lib, only, stats):
         if max(tries) >= SLOW_MAX or not due(con, rel["id"], now):
             continue
         plan.append((last_attempt(con, rel["id"]) or datetime.datetime.min, rel, len(need), need))
-    plan.sort(key=lambda p: p[0])
+    # сначала давно не пробованное, при равенстве — маленькое
+    plan.sort(key=lambda p: (p[0], p[2]))
     if plan and paused:
         print("   ~ закачки на паузе (%s): медленный повтор ждёт" % paused)
         stats["waiting"] = len(plan)
         return
     budget = SLOW_TRACKS
     for _, rel, n, need in plan:
-        # релиз больше бюджета уходит один, иначе не ушёл бы никогда
-        if n > budget and budget < SLOW_TRACKS:
+        if need and n > budget:
+            # дыры большого альбома — порцией: уже решённые «качать» идут в
+            # любом случае (их возьмёт загрузка), новые — сколько влезет
+            have = [t for t in need if (t["decision"] or "") == "get"]
+            new = [t for t in need if (t["decision"] or "") != "get"]
+            part = have + new[:max(0, budget - len(have))]
+            if len(part) < n:
+                stats["waiting"] += 1
+            need, n = part, len(part)
+            if not n:
+                continue
+        # релиз «не скачалось» больше бюджета уходит один, иначе не ушёл бы никогда
+        elif n > budget and budget < SLOW_TRACKS:
             stats["waiting"] += 1
             continue
         budget -= n
@@ -420,14 +476,13 @@ def queue(con, to_get, lib, only, stats):
         print("   ~ %s: «%s» — %d дорожек" % (what, rel["title"][:50], n))
         stats["queued_releases"] += 1
         stats["queued_tracks"] += n
-        if DRY:
-            continue
-        for t in need or []:
-            con.execute("UPDATE release_tracks SET decision='get' WHERE id=?", (t["id"],))
-            tries = (jdb.loads(t["info"], {}) or {}).get("fill_tries", 0)
-            note_track(con, t, filled="download", fill_tries=tries + 1)
-        jdb.enqueue(con, "download", {"release_id": rel["id"], "retry": 1})
-        con.execute("UPDATE releases SET status='queued', note=NULL WHERE id=?", (rel["id"],))
+        if not DRY:
+            for t in need or []:
+                con.execute("UPDATE release_tracks SET decision='get' WHERE id=?", (t["id"],))
+                tries = (jdb.loads(t["info"], {}) or {}).get("fill_tries", 0)
+                note_track(con, t, filled="download", fill_tries=tries + 1)
+            jdb.enqueue(con, "download", {"release_id": rel["id"], "retry": 1})
+            con.execute("UPDATE releases SET status='queued', note=NULL WHERE id=?", (rel["id"],))
         if budget <= 0:
             break
 
@@ -451,9 +506,10 @@ def report(con, stats):
             why[{"youtube": "YouTube", "lost": "YouTube", "downtify": "downtify", "spotify": "Spotify"}
                 .get(k, "нет в Spotify или другое")] += 1
     worst.sort(reverse=True)
-    print("-- альбомы: копий %d в %d альбомах%s; качать ещё %d дорожек в %d альбомах"
+    print("-- альбомы: копий %d в %d альбомах%s; качать ещё %d дорожек в %d альбомах; бонусов изданий не качаю: %d%s"
           % (stats["copies"], stats["holed"], " (ошибок %d)" % stats["copy_errors"] if stats["copy_errors"] else "",
-             stats["need_tracks"], stats["need_albums"]))
+             stats["need_tracks"], stats["need_albums"], stats["bonus"],
+             " (снято с очереди %d)" % stats["bonus_dropped"] if stats["bonus_dropped"] else ""))
     print("-- нет в фонотеке: %d дорожек в %d релизах (%s); в очередь сегодня: %d релизов, %d дорожек%s"
           % (gaps, rels, ", ".join("%s %d" % kv for kv in why.most_common()) or "—",
              stats["queued_releases"], stats["queued_tracks"],
@@ -470,6 +526,7 @@ def main():
     stats = collections.Counter()
     L = Lib()
     print("дорожек в фонотеке: %d%s" % (len(L.items), "   [СУХОЙ ПРОГОН]" if DRY else ""))
+    drop_bonus(con, disco.Library(), only, stats)
     to_get = fill_albums(con, L, only, "--no-copy" not in sys.argv, stats)
     if not DRY:
         con.commit()
