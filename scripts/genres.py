@@ -9,6 +9,9 @@
   есть Phonk, Cloud Rap, Post-Punk), Deezer (жанр альбома, крупный, 89%),
   теги альбома на Last.fm (71%) — только когда первые два молчат;
 - всё сводится к короткому списку MID (около 24 жанров), на дорожке один-два;
+  крупные (Hip-Hop, Rock, Metal, Electronic) уточняются поджанрами SUBS из
+  стилей Discogs, они пишутся рядом: «Metal; Thrash Metal» (2026-12-06);
+- API молчит — переводим уже стоящий тег («Rap/Hip Hop» -> Hip-Hop);
 - модель по звуку (effnet) — шаг 2, только для того, что API не нашёл;
 - в файлы и в базу beets ничего не пишется, пока хозяин не скажет OK.
 
@@ -54,6 +57,33 @@ MID = ["Hip-Hop", "Cloud Rap", "Trap", "Phonk", "Horrorcore", "Drill", "Electron
        "Drum & Bass", "Dubstep", "Synthwave", "Rock", "Alternative/Indie", "Punk", "Post-Punk", "Metal", "Pop",
        "R&B", "Reggae", "Jazz/Blues", "Chanson/Folk", "Classical", "Soundtrack"]
 GENERIC = {"Hip-Hop", "Electronic", "Rock", "Pop"}   # общие: уточнённый стиль идёт первым
+# семья жанра: из одной семьи берём уточнённый, второй жанр — из другой семьи
+FAMILY = {"Cloud Rap": "Hip-Hop", "Trap": "Hip-Hop", "Phonk": "Hip-Hop", "Horrorcore": "Hip-Hop", "Drill": "Hip-Hop",
+          "House": "Electronic", "Techno": "Electronic", "Drum & Bass": "Electronic", "Dubstep": "Electronic",
+          "Synthwave": "Electronic", "Alternative/Indie": "Rock", "Punk": "Rock", "Post-Punk": "Rock",
+          "Metal": "Rock"}
+
+# Поджанры (договорено 2026-12-06): пишутся рядом с жанром, «Metal; Thrash Metal» —
+# в Navidrome «Metal» остаётся целиком, «Thrash Metal» — его часть. Только из стилей
+# Discogs: Deezer и старые теги поджанров не знают.
+SUBS = ["Pop Rap", "Conscious", "Gangsta", "Boom Bap", "Grime", "Emo Rap", "Vaporwave",
+        "Hard Rock", "Classic Rock", "Pop Rock", "New Wave", "Art/Prog Rock",
+        "Thrash Metal", "Power Metal", "Heavy Metal", "Synth-pop", "Eurodance", "Electro", "Trance"]
+# стиль Discogs -> (наш жанр, поджанр)
+STYLE_SUB = {
+    "pop rap": ("Hip-Hop", "Pop Rap"), "conscious": ("Hip-Hop", "Conscious"), "thug rap": ("Hip-Hop", "Gangsta"),
+    "gangsta": ("Hip-Hop", "Gangsta"), "boom bap": ("Hip-Hop", "Boom Bap"), "jazzy hip-hop": ("Hip-Hop", "Boom Bap"),
+    "grime": ("Hip-Hop", "Grime"), "hard rock": ("Rock", "Hard Rock"), "classic rock": ("Rock", "Classic Rock"),
+    "arena rock": ("Rock", "Classic Rock"), "glam": ("Rock", "Classic Rock"), "pop rock": ("Rock", "Pop Rock"),
+    "new wave": ("Rock", "New Wave"), "art rock": ("Rock", "Art/Prog Rock"), "prog rock": ("Rock", "Art/Prog Rock"),
+    "symphonic rock": ("Rock", "Art/Prog Rock"), "thrash": ("Metal", "Thrash Metal"),
+    "speed metal": ("Metal", "Thrash Metal"), "power metal": ("Metal", "Power Metal"),
+    "heavy metal": ("Metal", "Heavy Metal"), "synth-pop": ("Electronic", "Synth-pop"),
+    "euro house": ("House", "Eurodance"), "eurodance": ("Electronic", "Eurodance"), "dance-pop": ("Pop", "Eurodance"),
+    "electro": ("Electronic", "Electro"), "trance": ("Electronic", "Trance"),
+    "progressive trance": ("Electronic", "Trance"), "psy-trance": ("Electronic", "Trance"),
+}
+HIPHOP_WORDS = {"hip", "hop", "rap", "trap", "grime"}
 
 # стиль Discogs (и тег Last.fm) -> наш жанр
 STYLE_MID = {
@@ -63,8 +93,8 @@ STYLE_MID = {
     "progressive house": "House", "acid house": "House", "electro house": "House", "hip-house": "House",
     "techno": "Techno", "minimal techno": "Techno", "hard techno": "Techno", "tech trance": "Techno",
     "drum n bass": "Drum & Bass", "drum and bass": "Drum & Bass", "jungle": "Drum & Bass", "halftime": "Drum & Bass",
-    "dubstep": "Dubstep", "bass music": "Dubstep", "synthwave": "Synthwave", "vaporwave": "Synthwave",
-    "post-punk": "Post-Punk", "new wave": "Post-Punk", "coldwave": "Post-Punk", "darkwave": "Post-Punk",
+    "dubstep": "Dubstep", "bass music": "Dubstep", "synthwave": "Synthwave",
+    "post-punk": "Post-Punk", "coldwave": "Post-Punk", "darkwave": "Post-Punk",
     "goth rock": "Post-Punk", "indie rock": "Alternative/Indie", "alternative rock": "Alternative/Indie",
     "indie pop": "Alternative/Indie", "lo-fi": "Alternative/Indie", "shoegaze": "Alternative/Indie",
     "dream pop": "Alternative/Indie", "chanson": "Chanson/Folk", "folk": "Chanson/Folk",
@@ -76,6 +106,11 @@ STYLE_MID = {
     "reggae": "Reggae", "jazz": "Jazz/Blues", "blues": "Jazz/Blues", "classical": "Classical",
     "soundtrack": "Soundtrack", "indie": "Alternative/Indie", "alternative": "Alternative/Indie",
     "шансон": "Chanson/Folk", "russian chanson": "Chanson/Folk",
+    # стили Discogs, не легшие в список в первом отчёте (2026-12-06)
+    "hardcore hip-hop": "Hip-Hop", "ragga hiphop": "Hip-Hop", "g-funk": "Hip-Hop", "instrumental": None,
+    "ambient": "Electronic", "downtempo": "Electronic", "breakbeat": "Electronic", "idm": "Electronic",
+    "ebm": "Electronic", "uk garage": "Electronic", "europop": "Pop", "ballad": "Pop", "grunge": "Alternative/Indie",
+    "rnb/swing": "R&B", "contemporary r&b": "R&B",
 }
 METAL = ("metal", "thrash", "doom", "grindcore", "sludge", "deathcore", "speed", "power", "stoner", "djent")
 PUNK = ("punk", "hardcore", "oi", "emo", "crust", "ska")
@@ -90,43 +125,109 @@ DEEZER = {"rap/hip hop": "Hip-Hop", "rap": "Hip-Hop", "hip hop": "Hip-Hop", "ele
           "indie rock": "Alternative/Indie"}
 
 
-def style_mid(genre, style):
+def style_mid(genre, style, rap=False):
+    """Стиль Discogs -> (наш жанр, поджанр); rap — у релиза есть Hip Hop."""
     s = (style or "").lower()
+    if s == "emo":                                # BONES и т. п. — эмо-рэп, у рок-групп — панк
+        return ("Cloud Rap", "Emo Rap") if rap else ("Punk", None)
+    if s == "vaporwave":
+        return (None, "Vaporwave") if rap else ("Synthwave", "Vaporwave")
+    if s in STYLE_SUB:
+        return STYLE_SUB[s]
     if s in STYLE_MID:
-        return STYLE_MID[s]
+        return STYLE_MID[s], None
     words = set(re.findall(r"[a-z]+", s))
+    if words & HIPHOP_WORDS:                      # «Hardcore Hip-Hop» — не панк
+        return "Hip-Hop", None
     if genre == "Rock" and words & set(METAL) or "metal" in words:
-        return "Metal"
+        return "Metal", None
     if genre == "Rock" and words & set(PUNK):     # словами: «Noise» — не «oi»
-        return "Punk"
-    return None
+        return "Punk", None
+    return None, None
 
 
-def ordered(mids):
-    """Без повторов; уточнённые стили раньше общих; не больше двух."""
-    seen = []
-    for m in mids:
-        if m and m not in seen:
-            seen.append(m)
-    fine = [m for m in seen if m not in GENERIC]
-    return (fine + [m for m in seen if m in GENERIC])[:2]
+def pick(mids, parents=()):
+    """Два жанра без повторов. Семья (хип-хоп, электроника, рок), за которую
+    больше стилей, идёт первой; из семьи — уточнённый жанр, а не общий. Второй —
+    из другой семьи, если за неё есть хоть один стиль, иначе ещё один жанр той же
+    семьи (Trap / Cloud Rap). parents — общие жанры Discogs: весят вдвое меньше
+    стиля, чтобы «Rock» в шапке релиза BONES не делал его роком."""
+    seq = [(m, 1.0) for m in mids if m] + [(m, 0.5) for m in parents if m]
+    if not seq:
+        return []
+    order = [m for m, _ in seq]
+    cnt, fam, styled = collections.Counter(), collections.Counter(), set()
+    for m, wt in seq:
+        f = FAMILY.get(m, m)
+        cnt[m] += wt
+        fam[f] += wt
+        if wt == 1.0:
+            styled.add(f)
+    first = {}
+    for i, m in enumerate(order):
+        first.setdefault(FAMILY.get(m, m), i)
+    fams = sorted(fam, key=lambda f: (-fam[f], first[f]))
+
+    def members(f):
+        return sorted({m for m in order if FAMILY.get(m, m) == f},
+                      key=lambda m: (m in GENERIC, -cnt[m], order.index(m)))
+    out = [members(fams[0])[0]]
+    own = members(fams[0])[1:]
+    styled_other = [f for f in fams[1:] if f in styled]
+    if styled_other:                              # другая семья со своим стилем
+        out.append(members(styled_other[0])[0])
+    elif own:                                     # ещё жанр той же семьи
+        out.append(own[0])
+    elif len(fams) > 1:                           # только общий жанр Discogs
+        out.append(members(fams[1])[0])
+    return out
 
 
 def from_discogs(d):
+    """(жанры, поджанры) релиза по стилям и жанрам Discogs."""
     genres, styles = d.get("genre") or [], d.get("style") or []
-    mids = [style_mid(g, s) for s in styles for g in (genres or [""])]
-    mids += [PARENT.get(g) for g in genres]
-    if "Rock" in genres and not any(m in ("Metal", "Punk", "Post-Punk", "Alternative/Indie") for m in mids if m):
-        mids.append("Rock")
-    return ordered(mids)
+    rap = "Hip Hop" in genres
+    pairs = [style_mid(g, s, rap) for s in styles for g in (genres or [""])]
+    # стиль считаем один раз, даже если жанров у релиза несколько
+    seen, mids = set(), []
+    for s, (m, _) in zip([s for s in styles for _ in (genres or [""])], pairs):
+        if m and (s, m) not in seen:
+            seen.add((s, m))
+            mids.append(m)
+    main = pick(mids, [PARENT.get(g) for g in genres])
+    fams = {FAMILY.get(m, m) for m in main}
+    subs = []
+    for m, sub in pairs:                          # поджанр — только к выбранной семье
+        if sub and sub not in subs and (m is None or FAMILY.get(m, m) in fams):
+            subs.append(sub)
+    if "Heavy Metal" in subs and len(subs) > 1 and any(x in subs for x in ("Thrash Metal", "Power Metal")):
+        subs.remove("Heavy Metal")                # Heavy Metal — только когда точнее нечего
+    return main, subs[:2]
 
 
 def from_deezer(names):
-    return ordered([DEEZER.get(n.casefold()) for n in names])
+    return pick([DEEZER.get(n.casefold()) for n in names])
 
 
 def from_lastfm(tags):
-    return ordered([STYLE_MID.get(n.casefold()) for n, w in tags if w >= LF_MIN])
+    return pick([STYLE_MID.get(n.casefold()) for n, w in tags if w >= LF_MIN])
+
+
+def from_tags(old):
+    """Нет ответа API: переводим уже стоящий тег («Rap/Hip Hop» -> Hip-Hop)."""
+    mids = []
+    for part in re.split(r"\s*(?:/|;|,|&|\x00)\s*", old or ""):
+        p = part.strip().casefold()
+        if not p or p == "horror punk":           # «Horrorcore / Horror Punk» у VELIAL SQUAD — рэп
+            continue
+        m = DEEZER.get(p) or STYLE_MID.get(p)
+        if not m:
+            w = set(re.findall(r"[a-zа-яё]+", p))
+            m = ("Hip-Hop" if w & {"rap", "hip", "hop", "rusrap", "рэп", "хип"} else
+                 "Metal" if "metal" in w else "Punk" if "punk" in w else "Rock" if w & {"rock", "рок"} else
+                 "Electronic" if w & {"electro", "electronic", "dance", "edm"} else "Pop" if "pop" in w else None)
+        mids.append(m)
+    return pick(mids)
 
 
 # ---------------------------------------------------------------- кэш
@@ -292,24 +393,26 @@ def releases():
 
 
 def lookup(con, artist, release, net=True):
-    """(жанры, источник, сырое) по релизу; net=False — только из кэша."""
+    """(жанры, поджанры, источник, сырое) по релизу; net=False — только из кэша."""
     def get(fn, src):
         if net:
             return fn(con, artist, release)
         row = con.execute("SELECT value FROM api WHERE src=? AND key=?", (src, "%s|%s" % (artist, release))).fetchone()
         return json.loads(row[0]) if row else None
     if not artist or not release:
-        return [], None, None
+        return [], [], None, None
     dg = get(discogs, "discogs")
-    if dg and from_discogs(dg):
-        return from_discogs(dg), "discogs", (dg.get("style") or dg.get("genre"))
+    if dg:
+        main, subs = from_discogs(dg)
+        if main:
+            return main, subs, "discogs", (dg.get("style") or dg.get("genre"))
     dz = get(deezer, "deezer")
     if dz and from_deezer(dz):
-        return from_deezer(dz), "deezer", dz
+        return from_deezer(dz), [], "deezer", dz
     lf = get(lastfm, "lastfm")
     if lf and from_lastfm(lf):
-        return from_lastfm(lf), "lastfm", [n for n, w in lf if w >= LF_MIN][:5]
-    return [], None, None
+        return from_lastfm(lf), [], "lastfm", [n for n, w in lf if w >= LF_MIN][:5]
+    return [], [], None, None
 
 
 def api_pass(limit=None):
@@ -324,7 +427,7 @@ def api_pass(limit=None):
                                                                     len(todo)), flush=True)
     t0, found = time.time(), collections.Counter()
     for n, (artist, release) in enumerate(todo[:limit] if limit else todo, 1):
-        _, src, _ = lookup(con, artist, release)
+        _, _, src, _ = lookup(con, artist, release)
         found[src or "—"] += 1
         if n % 50 == 0:
             el = time.time() - t0
@@ -344,33 +447,42 @@ def report():
     rels = releases()
     prop, out = {}, []
     w = out.append
-    by_src, by_genre, change, unmapped = collections.Counter(), collections.Counter(), collections.Counter(), \
-        collections.Counter()
+    by_src, by_genre, by_sub, change, unmapped = collections.Counter(), collections.Counter(), collections.Counter(), \
+        collections.Counter(), collections.Counter()
+    sub_who = collections.defaultdict(collections.Counter)
     artists = collections.defaultdict(lambda: {"n": 0, "old": collections.Counter(), "new": collections.Counter()})
     total = 0
     for (artist, release), items in rels.items():
-        new, src, raw = lookup(con, artist, release, net=False)
+        main, subs, src, raw = lookup(con, artist, release, net=False)
         dg = con.execute("SELECT value FROM api WHERE src='discogs' AND key=?", ("%s|%s" % (artist, release),)
                          ).fetchone()
         if dg:
             d = json.loads(dg[0])
+            rap = "Hip Hop" in (d.get("genre") or [])
             for s in (d.get("style") or []):
-                if not style_mid((d.get("genre") or [""])[0], s) and s not in ("Hardcore Hip-Hop", "Pop Rap",
-                                                                                "Gangsta", "Conscious", "Thug Rap"):
+                if style_mid((d.get("genre") or [""])[0], s, rap) == (None, None):
                     unmapped[s] += len(items)
         for it in items:
             total += 1
-            by_src[src or "нет данных"] += 1
+            m, sb, sr, rw = main, subs, src, raw
+            if not m:                             # API молчит — переводим старый тег
+                m, sb, sr, rw = from_tags(it["genres"]), [], ("тег" if from_tags(it["genres"]) else None), None
+            new = m + sb
+            by_src[sr or "нет данных"] += 1
             old = split_old(it["genres"])
-            for g in new:
+            for g in m:
                 by_genre[g] += 1
-            change[(" / ".join(old[:2]) or "—", " / ".join(new) or "нет данных → модель")] += 1
+            for g in sb:
+                by_sub[g] += 1
+                sub_who[g][artist] += 1
+            label = " / ".join(m) + (" + " + ", ".join(sb) if sb else "")
+            change[(" / ".join(old[:2]) or "—", label or "нет данных → модель")] += 1
             a = artists[artist]
             a["n"] += 1
             a["old"][" / ".join(old[:2]) or "—"] += 1
-            a["new"][" / ".join(new) or "?"] += 1
+            a["new"][label or "?"] += 1
             if new:
-                prop[it["id"]] = {"genres": new, "src": src, "raw": raw}
+                prop[it["id"]] = {"genres": new, "main": m, "sub": sb, "src": sr, "raw": rw}
     json.dump(prop, open(PROPOSED, "w", encoding="utf-8"), ensure_ascii=False)
     asked = con.execute("SELECT count(*) FROM api WHERE src='discogs'").fetchone()[0]
 
@@ -385,7 +497,11 @@ def report():
     for g in MID:
         w("  %-18s %6d" % (g, by_genre[g]))
     w("")
-    w("== Было → стало: самые частые переходы (дорожек)")
+    w("== Поджанры: пишутся рядом с жанром (дорожек; кто больше всех)")
+    for g in SUBS:
+        w("  %-14s %6d  %s" % (g, by_sub[g], ", ".join("%s %d" % kv for kv in sub_who[g].most_common(4))))
+    w("")
+    w("== Было → стало: самые частые переходы (дорожек; «+» — поджанры)")
     for (a, b), k in change.most_common(60):
         w("  %5d  %-34s → %s" % (k, a[:34], b))
     w("")
