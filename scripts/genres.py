@@ -151,9 +151,22 @@ def cached(con, src, key, fn):
 # ---------------------------------------------------------------- источники
 _s = requests.Session()
 _last = {"dg": 0.0, "lf": 0.0}
+# Last.fm с 2026-12 отвечает из РФ 403 «Access Denied», через прокси виснет.
+# Отказ или 3 сбоя подряд — выключаем его до конца прохода, а не ждём минуту на релиз.
+_dead = set()
+_fails = {"dg": 0, "lf": 0}
+CAN_DIE = {"lf"}
+
+
+def _kill(pace_key, why):
+    if pace_key in CAN_DIE and pace_key not in _dead:
+        _dead.add(pace_key)
+        print("%s выключен до конца прохода: %s" % (pace_key, why), flush=True)
 
 
 def _get(url, params, pace_key, pace, tries=4):
+    if pace_key in _dead:
+        return None
     for i in range(tries):
         wait = _last[pace_key] + pace - time.monotonic()
         if wait > 0:
@@ -162,9 +175,12 @@ def _get(url, params, pace_key, pace, tries=4):
         try:
             r = _s.get(url, params=params, timeout=(5, 20), headers=UA)
         except Exception:
+            if pace_key in CAN_DIE and i >= 1:
+                break             # второй таймаут подряд — дальше не ждём
             time.sleep(3 * (i + 1))
             continue
         if r.status_code == 200:
+            _fails[pace_key] = 0
             try:
                 return r.json()
             except Exception:
@@ -173,8 +189,15 @@ def _get(url, params, pace_key, pace, tries=4):
             time.sleep(60)            # Discogs: окно минутное
             continue
         if r.status_code in (400, 404):
+            _fails[pace_key] = 0
             return {}
+        if r.status_code in (401, 403) and pace_key in CAN_DIE:
+            _kill(pace_key, "HTTP %d" % r.status_code)
+            return None
         time.sleep(3 * (i + 1))
+    _fails[pace_key] += 1
+    if _fails[pace_key] >= 3:
+        _kill(pace_key, "3 сбоя подряд")
     return None
 
 
