@@ -937,7 +937,11 @@ def main():
             except Blocked:
                 raise
             except Exception as e:
-                print("!! %s — %s: %s" % (it.artist, it.title, str(e)[:160]))
+                # конец ошибки, а не начало длинной команды yt-dlp: причина видна в логе
+                err = getattr(e, "stderr", None)
+                err = err.decode("utf-8", "replace") if isinstance(err, bytes) else (err or "")
+                why = err.strip().splitlines()[-1] if err.strip() else str(e)[-160:]
+                print("!! %s — %s: %s: %s" % (it.artist, it.title, type(e).__name__, why[:200]))
                 v = "failed"
                 if not DRY:
                     jdb.censor_set(con, it.id, it.path.decode("utf-8", "replace"), size(it), "failed")
