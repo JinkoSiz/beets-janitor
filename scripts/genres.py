@@ -13,15 +13,20 @@
   стилей Discogs, они пишутся рядом: «Metal; Thrash Metal» (2026-12-06);
 - API молчит — переводим уже стоящий тег («Rap/Hip Hop» -> Hip-Hop);
 - модель по звуку (effnet) — шаг 2, только для того, что API не нашёл;
-- в файлы и в базу beets ничего не пишется, пока хозяин не скажет OK.
+- в файлы и в базу beets ничего не пишется, пока хозяин не скажет OK;
+- в названиях жанров нет «/»: Navidrome режет жанр по «/», «;» и «,», и
+  «Alternative/Indie» стал бы двумя жанрами — поэтому «Alternative & Indie».
 
-Здесь только чтение: library.db — на чтение, ответы API — в кэш
+--api и --report только читают: library.db — на чтение, ответы API — в кэш
 JANITOR_DIR/genres-api.db (прогон можно прервать и продолжить), итог:
   JANITOR_DIR/genres-report.txt     отчёт «было → стало»
   JANITOR_DIR/genres-proposed.json  по дорожке: предложенные жанры и откуда
 
   genres.py --api [--limit N]   пройти API по релизам, которых нет в кэше
   genres.py --report            только собрать отчёт из кэша
+  genres.py --write [--dry]     записать genres-proposed.json в базу и в файлы;
+                                до записи прежние жанры — в genres-backup-*.json
+  genres.py --undo ФАЙЛ         вернуть жанры из такой копии
 
 Discogs: нужен DISCOGS_TOKEN в окружении, не чаще 60 запросов в минуту.
 """
@@ -40,7 +45,7 @@ import requests  # noqa: E402
 import discography as disco  # noqa: E402
 import env  # noqa: E402
 
-FLAGS = {"--api", "--report", "--limit"}
+FLAGS = {"--api", "--report", "--limit", "--write", "--dry", "--undo"}
 LASTFM_KEY = "2dc3914abf35f0d9c92d97d8f8e42b43"   # ключ приложения beets (beets.plugins.LASTFM_KEY)
 DG_TOKEN = os.environ.get("DISCOGS_TOKEN", "")
 DG_PAUSE = 1.05       # Discogs: 60 запросов в минуту с токеном
@@ -54,20 +59,20 @@ UA = {"User-Agent": "beets-janitor/1.0 +https://github.com/JinkoSiz/beets-janito
 
 # Список жанров, которые увидит Navidrome (из лаборатории; правится по отчёту)
 MID = ["Hip-Hop", "Cloud Rap", "Trap", "Phonk", "Horrorcore", "Drill", "Electronic", "House", "Techno",
-       "Drum & Bass", "Dubstep", "Synthwave", "Rock", "Alternative/Indie", "Punk", "Post-Punk", "Metal", "Pop",
-       "R&B", "Reggae", "Jazz/Blues", "Chanson/Folk", "Classical", "Soundtrack"]
+       "Drum & Bass", "Dubstep", "Synthwave", "Rock", "Alternative & Indie", "Punk", "Post-Punk", "Metal", "Pop",
+       "R&B", "Reggae", "Jazz & Blues", "Chanson & Folk", "Classical", "Soundtrack"]
 GENERIC = {"Hip-Hop", "Electronic", "Rock", "Pop"}   # общие: уточнённый стиль идёт первым
 # семья жанра: из одной семьи берём уточнённый, второй жанр — из другой семьи
 FAMILY = {"Cloud Rap": "Hip-Hop", "Trap": "Hip-Hop", "Phonk": "Hip-Hop", "Horrorcore": "Hip-Hop", "Drill": "Hip-Hop",
           "House": "Electronic", "Techno": "Electronic", "Drum & Bass": "Electronic", "Dubstep": "Electronic",
-          "Synthwave": "Electronic", "Alternative/Indie": "Rock", "Punk": "Rock", "Post-Punk": "Rock",
+          "Synthwave": "Electronic", "Alternative & Indie": "Rock", "Punk": "Rock", "Post-Punk": "Rock",
           "Metal": "Rock"}
 
 # Поджанры (договорено 2026-12-06): пишутся рядом с жанром, «Metal; Thrash Metal» —
 # в Navidrome «Metal» остаётся целиком, «Thrash Metal» — его часть. Только из стилей
 # Discogs: Deezer и старые теги поджанров не знают.
 SUBS = ["Pop Rap", "Conscious", "Gangsta", "Boom Bap", "Grime", "Emo Rap", "Vaporwave",
-        "Hard Rock", "Classic Rock", "Pop Rock", "New Wave", "Art/Prog Rock",
+        "Hard Rock", "Classic Rock", "Pop Rock", "New Wave", "Art & Prog Rock",
         "Thrash Metal", "Power Metal", "Heavy Metal", "Synth-pop", "Eurodance", "Electro", "Trance"]
 # стиль Discogs -> (наш жанр, поджанр)
 STYLE_SUB = {
@@ -75,8 +80,8 @@ STYLE_SUB = {
     "gangsta": ("Hip-Hop", "Gangsta"), "boom bap": ("Hip-Hop", "Boom Bap"), "jazzy hip-hop": ("Hip-Hop", "Boom Bap"),
     "grime": ("Hip-Hop", "Grime"), "hard rock": ("Rock", "Hard Rock"), "classic rock": ("Rock", "Classic Rock"),
     "arena rock": ("Rock", "Classic Rock"), "glam": ("Rock", "Classic Rock"), "pop rock": ("Rock", "Pop Rock"),
-    "new wave": ("Rock", "New Wave"), "art rock": ("Rock", "Art/Prog Rock"), "prog rock": ("Rock", "Art/Prog Rock"),
-    "symphonic rock": ("Rock", "Art/Prog Rock"), "thrash": ("Metal", "Thrash Metal"),
+    "new wave": ("Rock", "New Wave"), "art rock": ("Rock", "Art & Prog Rock"), "prog rock": ("Rock", "Art & Prog Rock"),
+    "symphonic rock": ("Rock", "Art & Prog Rock"), "thrash": ("Metal", "Thrash Metal"),
     "speed metal": ("Metal", "Thrash Metal"), "power metal": ("Metal", "Power Metal"),
     "heavy metal": ("Metal", "Heavy Metal"), "synth-pop": ("Electronic", "Synth-pop"),
     "euro house": ("House", "Eurodance"), "eurodance": ("Electronic", "Eurodance"), "dance-pop": ("Pop", "Eurodance"),
@@ -95,34 +100,34 @@ STYLE_MID = {
     "drum n bass": "Drum & Bass", "drum and bass": "Drum & Bass", "jungle": "Drum & Bass", "halftime": "Drum & Bass",
     "dubstep": "Dubstep", "bass music": "Dubstep", "synthwave": "Synthwave",
     "post-punk": "Post-Punk", "coldwave": "Post-Punk", "darkwave": "Post-Punk",
-    "goth rock": "Post-Punk", "indie rock": "Alternative/Indie", "alternative rock": "Alternative/Indie",
-    "indie pop": "Alternative/Indie", "lo-fi": "Alternative/Indie", "shoegaze": "Alternative/Indie",
-    "dream pop": "Alternative/Indie", "chanson": "Chanson/Folk", "folk": "Chanson/Folk",
+    "goth rock": "Post-Punk", "indie rock": "Alternative & Indie", "alternative rock": "Alternative & Indie",
+    "indie pop": "Alternative & Indie", "lo-fi": "Alternative & Indie", "shoegaze": "Alternative & Indie",
+    "dream pop": "Alternative & Indie", "chanson": "Chanson & Folk", "folk": "Chanson & Folk",
     # теги Last.fm
     "hip-hop": "Hip-Hop", "hip hop": "Hip-Hop", "rap": "Hip-Hop", "russian rap": "Hip-Hop", "rusrap": "Hip-Hop",
     "русский рэп": "Hip-Hop", "electronic": "Electronic", "electronica": "Electronic", "rock": "Rock",
     "russian rock": "Rock", "русский рок": "Rock", "metal": "Metal", "heavy metal": "Metal", "punk": "Punk",
     "punk rock": "Punk", "pop": "Pop", "russian pop": "Pop", "rnb": "R&B", "r&b": "R&B", "soul": "R&B",
-    "reggae": "Reggae", "jazz": "Jazz/Blues", "blues": "Jazz/Blues", "classical": "Classical",
-    "soundtrack": "Soundtrack", "indie": "Alternative/Indie", "alternative": "Alternative/Indie",
-    "шансон": "Chanson/Folk", "russian chanson": "Chanson/Folk",
+    "reggae": "Reggae", "jazz": "Jazz & Blues", "blues": "Jazz & Blues", "classical": "Classical",
+    "soundtrack": "Soundtrack", "indie": "Alternative & Indie", "alternative": "Alternative & Indie",
+    "шансон": "Chanson & Folk", "russian chanson": "Chanson & Folk",
     # стили Discogs, не легшие в список в первом отчёте (2026-12-06)
     "hardcore hip-hop": "Hip-Hop", "ragga hiphop": "Hip-Hop", "g-funk": "Hip-Hop", "instrumental": None,
     "ambient": "Electronic", "downtempo": "Electronic", "breakbeat": "Electronic", "idm": "Electronic",
-    "ebm": "Electronic", "uk garage": "Electronic", "europop": "Pop", "ballad": "Pop", "grunge": "Alternative/Indie",
+    "ebm": "Electronic", "uk garage": "Electronic", "europop": "Pop", "ballad": "Pop", "grunge": "Alternative & Indie",
     "rnb/swing": "R&B", "contemporary r&b": "R&B",
 }
 METAL = ("metal", "thrash", "doom", "grindcore", "sludge", "deathcore", "speed", "power", "stoner", "djent")
 PUNK = ("punk", "hardcore", "oi", "emo", "crust", "ska")
 PARENT = {"Hip Hop": "Hip-Hop", "Electronic": "Electronic", "Rock": "Rock", "Pop": "Pop", "Latin": "Pop",
-          "Funk / Soul": "R&B", "Jazz": "Jazz/Blues", "Blues": "Jazz/Blues", "Reggae": "Reggae",
-          "Folk, World, & Country": "Chanson/Folk", "Classical": "Classical", "Stage & Screen": "Soundtrack"}
+          "Funk / Soul": "R&B", "Jazz": "Jazz & Blues", "Blues": "Jazz & Blues", "Reggae": "Reggae",
+          "Folk, World, & Country": "Chanson & Folk", "Classical": "Classical", "Stage & Screen": "Soundtrack"}
 DEEZER = {"rap/hip hop": "Hip-Hop", "rap": "Hip-Hop", "hip hop": "Hip-Hop", "electro": "Electronic",
-          "dance": "Electronic", "techno/house": "Electronic", "dubstep": "Dubstep", "alternative": "Alternative/Indie",
+          "dance": "Electronic", "techno/house": "Electronic", "dubstep": "Dubstep", "alternative": "Alternative & Indie",
           "rock": "Rock", "metal": "Metal", "pop": "Pop", "r&b": "R&B", "soul & funk": "R&B", "reggae": "Reggae",
-          "jazz": "Jazz/Blues", "blues": "Jazz/Blues", "folk": "Chanson/Folk", "chanson": "Chanson/Folk",
-          "films/games": "Soundtrack", "classical": "Classical", "latin music": "Pop", "indie pop": "Alternative/Indie",
-          "indie rock": "Alternative/Indie"}
+          "jazz": "Jazz & Blues", "blues": "Jazz & Blues", "folk": "Chanson & Folk", "chanson": "Chanson & Folk",
+          "films/games": "Soundtrack", "classical": "Classical", "latin music": "Pop", "indie pop": "Alternative & Indie",
+          "indie rock": "Alternative & Indie"}
 
 
 def style_mid(genre, style, rap=False):
@@ -517,11 +522,97 @@ def report():
     open(REPORT, "w", encoding="utf-8").write("\n".join(out) + "\n")
     print("\n".join(out[:45]))
 
+# ---------------------------------------------------------------- запись
+def _set_genres(lib, plan, why):
+    """plan: {id: список жанров}. База и файл вместе: файл не записался —
+    базу не трогаем, чтобы они не разошлись. Альбому — самый частый набор
+    его дорожек (inherit=False: дорожки уже записаны поштучно)."""
+    import janitordb as jdb
+    done, fails, albums = 0, [], collections.defaultdict(collections.Counter)
+    t0 = time.time()
+    for n, (iid, new) in enumerate(plan.items(), 1):
+        it = lib.get_item(int(iid))
+        if it is None:
+            continue
+        it.genres = list(new)
+        if it.try_write():
+            it.store()
+            done += 1
+            if it.album_id:
+                albums[it.album_id][tuple(new)] += 1
+        else:
+            fails.append(util_path(it))
+        if n % 500 == 0:
+            el = time.time() - t0
+            print("%s %d/%d, осталось ~%d мин" % (time.strftime("%H:%M"), n, len(plan),
+                                                  el / n * (len(plan) - n) / 60), flush=True)
+    for aid, c in albums.items():
+        a = lib.get_album(aid)
+        if a is not None:
+            a.genres = list(c.most_common(1)[0][0])
+            a.store(inherit=False)
+    con = jdb.connect()
+    jdb.log_event(con, "genres", "genres", None, {"items": done, "albums": len(albums), "fails": len(fails),
+                                                    "why": why})
+    con.commit()
+    con.close()
+    return done, fails
+
+
+def util_path(it):
+    from beets import util
+    return util.displayable_path(it.path)
+
+
+def write(dry):
+    import retry
+    prop = json.load(open(PROPOSED, encoding="utf-8"))
+    lib = retry.open_library()
+    plan, backup, same, gone = {}, {}, 0, 0
+    kinds = collections.Counter()
+    for iid, p in prop.items():
+        it = lib.get_item(int(iid))
+        if it is None:
+            gone += 1
+            continue
+        old = list(it.get("genres") or [])
+        if old == p["genres"]:
+            same += 1
+            continue
+        plan[iid] = p["genres"]
+        backup[iid] = {"genres": old, "path": util_path(it)}
+        kinds["был пустой" if not old else "был другой"] += 1
+    print("в предложении %d дорожек: менять %d (%s), уже так %d, удалены из базы %d" % (
+        len(prop), len(plan), ", ".join("%s %d" % kv for kv in kinds.items()), same, gone), flush=True)
+    if dry or not plan:
+        return
+    bk = os.path.join(env.JANITOR_DIR, "genres-backup-%s.json" % time.strftime("%Y%m%d-%H%M"))
+    json.dump(backup, open(bk, "w", encoding="utf-8"), ensure_ascii=False)
+    print("прежние жанры: %s" % bk, flush=True)
+    done, fails = _set_genres(lib, plan, "жанры из genres-proposed.json; откат: genres.py --undo %s"
+                              % os.path.basename(bk))
+    print("записано %d, файл не записался %d" % (done, len(fails)), flush=True)
+    for f in fails[:20]:
+        print("   не записан: %s" % f)
+
+
+def undo(path):
+    import retry
+    path = path if os.path.isabs(path) else os.path.join(env.JANITOR_DIR, path)
+    backup = json.load(open(path, encoding="utf-8"))
+    done, fails = _set_genres(retry.open_library(), {k: v["genres"] for k, v in backup.items()},
+                              "откат жанров из %s" % os.path.basename(path))
+    print("возвращено %d, файл не записался %d" % (done, len(fails)), flush=True)
+
 
 def main():
     args = sys.argv[1:]
+    if "--undo" in args:
+        return undo(args[args.index("--undo") + 1])
     if not args or any(a not in FLAGS and not a.isdigit() for a in args):
         sys.exit(__doc__)
+    if "--write" in args:
+        return write("--dry" in args)
     if "--api" in args:
         lim = int(args[args.index("--limit") + 1]) if "--limit" in args else None
         api_pass(lim)
