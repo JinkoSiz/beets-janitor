@@ -98,6 +98,8 @@ STYLE_SUB = {
     "progressive trance": ("Electronic", "Trance"), "psy-trance": ("Electronic", "Trance"),
 }
 HIPHOP_WORDS = {"hip", "hop", "rap", "trap", "grime"}
+VOCAB = set(MID) | set(SUBS)      # всё, что мы пишем в теги
+SUB_MID = {sub: mid for mid, sub in STYLE_SUB.values()}   # поджанр без жанра: Boom Bap -> Hip-Hop
 
 # стиль Discogs (и тег Last.fm) -> наш жанр
 STYLE_MID = {
@@ -145,6 +147,9 @@ DEEZER = {"rap/hip hop": "Hip-Hop", "rap": "Hip-Hop", "hip hop": "Hip-Hop", "ele
           "jazz": "Jazz & Blues", "blues": "Jazz & Blues", "folk": "Chanson & Folk", "chanson": "Chanson & Folk",
           "films/games": "Soundtrack", "classical": "Classical", "latin music": "Pop", "indie pop": "Alternative & Indie",
           "indie rock": "Alternative & Indie"}
+# тег целиком -> наш жанр: таблицы выше и сами наши жанры
+TAG_KNOWN = {k: v for t in (STYLE_MID, DEEZER, TAG_MID) for k, v in t.items() if v}
+TAG_KNOWN.update({g.casefold(): g for g in MID})
 
 
 def style_mid(genre, style, rap=False):
@@ -235,21 +240,45 @@ def from_lastfm(tags):
     return pick([STYLE_MID.get(n.casefold()) for n, w in tags if w >= LF_MIN])
 
 
+def _tag_known(p):
+    return TAG_KNOWN.get(p.strip().casefold())
+
+
+def _tag_guess(p):
+    w = set(re.findall(r"[a-zа-яё]+", p.casefold()))
+    return ("Hip-Hop" if w & {"rap", "hip", "hop", "rusrap", "рэп", "хип"} else
+            "Metal" if "metal" in w else "Punk" if "punk" in w else "Rock" if w & {"rock", "рок"} else
+            "Electronic" if w & {"electro", "electronic", "dance", "edm"} else "Pop" if "pop" in w else None)
+
+
 def from_tags(old):
-    """Нет ответа API: переводим уже стоящий тег («Rap/Hip Hop» -> Hip-Hop)."""
+    """Нет ответа API: переводим уже стоящий тег («Rap/Hip Hop» -> Hip-Hop).
+    old — строка из базы beets: значения через «\\␀» (как и «;» и «,» — разные
+    жанры). Часть ищется в таблицах целиком («Rap/Hip Hop», «R&B»), и только
+    незнакомая делится по «/», а затем по «&» («Electro & Dance»)."""
     mids = []
-    for part in re.split(r"\s*(?:/|;|,|&|\x00)\s*", old or ""):
-        p = part.strip().casefold()
-        if not p or p == "horror punk":           # «Horrorcore / Horror Punk» у VELIAL SQUAD — рэп
-            continue
-        m = DEEZER.get(p) or STYLE_MID.get(p) or TAG_MID.get(p)
-        if not m:
-            w = set(re.findall(r"[a-zа-яё]+", p))
-            m = ("Hip-Hop" if w & {"rap", "hip", "hop", "rusrap", "рэп", "хип"} else
-                 "Metal" if "metal" in w else "Punk" if "punk" in w else "Rock" if w & {"rock", "рок"} else
-                 "Electronic" if w & {"electro", "electronic", "dance", "edm"} else "Pop" if "pop" in w else None)
-        mids.append(m)
+    for part in split_old(old):
+        for p in ([part] if _tag_known(part) else re.split(r"\s*/\s*", part)):
+            if not p.strip() or p.strip().casefold() == "horror punk":   # «Horrorcore / Horror Punk» — рэп
+                continue
+            m = _tag_known(p)
+            if m:
+                mids.append(m)
+                continue
+            bits = [_tag_known(b) for b in re.split(r"\s*&\s*", p)]
+            mids += [b for b in bits if b] or [_tag_guess(p)]
     return pick(mids)
+
+
+def tag_genres(old):
+    """(жанры, поджанры) из стоящего тега: уже наш список — как есть (это мы
+    записали раньше или хозяин руками), иначе перевод from_tags."""
+    parts = split_old(old)
+    if parts and all(g in VOCAB for g in parts):
+        main = [g for g in parts if g in MID]
+        sub = [g for g in parts if g in SUBS]
+        return (main or pick([SUB_MID.get(g) for g in sub])), sub
+    return from_tags(old), []
 
 
 def audio_scores(top):
@@ -518,8 +547,9 @@ def report(quiet=False):
                     unmapped[s] += len(items)
         for it in items:
             m, sb, sr, rw = main, subs, src, raw
-            if not m:                             # API молчит — переводим старый тег
-                m, sb, sr, rw = from_tags(it["genres"]), [], ("тег" if from_tags(it["genres"]) else None), None
+            if not m:                             # API молчит — стоящий тег (наш список — как есть)
+                m, sb = tag_genres(it["genres"])
+                sr, rw = ("тег" if m else None), None
             for g in m:
                 prior[artist][g] += 1
             rows.append((artist, it, m, sb, sr, rw))
@@ -630,9 +660,6 @@ def _set_genres(lib, plan, why):
 def util_path(it):
     from beets import util
     return util.displayable_path(it.path)
-
-
-VOCAB = set(MID) | set(SUBS)
 
 
 def write(dry, missing=False, since=None):
