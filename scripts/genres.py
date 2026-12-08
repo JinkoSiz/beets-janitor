@@ -459,8 +459,10 @@ def releases():
     for r in con.execute("SELECT i.id, i.artist, i.albumartist, i.title, i.album, i.genres, i.album_id, "
                          "i.path, i.added, a.albumartist AS a_artist, a.album AS a_album FROM items i "
                          "LEFT JOIN albums a ON a.id = i.album_id"):
+        va = False
         if r["album_id"] is not None:
             who, rel = lead(r["a_artist"] or r["albumartist"], r["artist"]), r["a_album"] or r["album"]
+            va = disco.norm_name(r["a_artist"] or r["albumartist"] or "") in VA
         else:
             who, rel = lead(r["albumartist"], r["artist"]), r["album"] or r["title"]
         # хвост версии мешает поиску: «Альбом (Deluxe Edition)», «Трек - Remix»
@@ -468,7 +470,7 @@ def releases():
                      str(rel or ""), flags=re.I).strip()
         p = r["path"].decode("utf-8", "surrogateescape") if isinstance(r["path"], bytes) else str(r["path"] or "")
         out[(str(who).strip(), rel)].append({"id": r["id"], "artist": r["artist"], "title": r["title"],
-                                             "genres": r["genres"] or "", "added": r["added"] or 0,
+                                             "genres": r["genres"] or "", "added": r["added"] or 0, "va": va,
                                              "path": p if os.path.isabs(p) else os.path.join(env.MUSIC_DIR, p)})
     con.close()
     return out
@@ -547,7 +549,10 @@ def report(quiet=False):
                     unmapped[s] += len(items)
         for it in items:
             m, sb, sr, rw = main, subs, src, raw
-            if not m:                             # API молчит — стоящий тег (наш список — как есть)
+            # API молчит — стоящий тег (наш список — как есть). Кроме сборников:
+            # у них в базе один жанр на весь альбом, и «Get Low» в саундтреке NFS
+            # был «Electronic» — такие дорожки слушает модель (2026-12-08)
+            if not m and not it["va"]:
                 m, sb = tag_genres(it["genres"])
                 sr, rw = ("тег" if m else None), None
             for g in m:
