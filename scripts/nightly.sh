@@ -272,6 +272,11 @@ nightly_body() {
   if [ -f "$SCRIPTS"/postimport.py ]; then
     step postimport 900 python3 "$SCRIPTS"/postimport.py
   fi
+  # жанр новинок — из нашего списка (genres.py: Discogs, Deezer, перевод тега),
+  # а не «Dance»/«Rock» от плагинов импорта
+  if [ -f "$SCRIPTS"/genres.py ]; then
+    step genres 900 python3 "$SCRIPTS"/genres.py --fresh 3
+  fi
   step fixnames 1800 python3 "$SCRIPTS"/fixnames.py
   echo "=== $(date '+%F %T') добивание as-is"
   step retry 18000 python3 "$SCRIPTS"/retry.py
@@ -352,6 +357,10 @@ after_import() {
   # исходная дата для сортировки в плеере
   if [ -f "$SCRIPTS"/postimport.py ]; then
     step postimport 900 python3 "$SCRIPTS"/postimport.py
+  fi
+  # жанр свежего — сразу из нашего списка (genres.py --fresh)
+  if [ -f "$SCRIPTS"/genres.py ]; then
+    step genres 900 python3 "$SCRIPTS"/genres.py --fresh 3
   fi
   # свежие импорты — сразу на сверку с превью: подмену в новой закачке
   # лучше увидеть сегодня, а не когда до неё дойдёт ночная очередь

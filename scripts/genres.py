@@ -12,7 +12,9 @@
   крупные (Hip-Hop, Rock, Metal, Electronic) уточняются поджанрами SUBS из
   стилей Discogs, они пишутся рядом: «Metal; Thrash Metal» (2026-12-06);
 - API молчит — переводим уже стоящий тег («Rap/Hip Hop» -> Hip-Hop);
-- модель по звуку (effnet) — шаг 2, только для того, что API не нашёл;
+- модель по звуку (effnet) — шаг 2, только для того, что API не нашёл и
+  старый тег не переводится (genres_audio.py, запуск — genres-audio.sh);
+  выбор из услышанного подсказывают жанры других релизов исполнителя;
 - в файлы и в базу beets ничего не пишется, пока хозяин не скажет OK;
 - в названиях жанров нет «/»: Navidrome режет жанр по «/», «;» и «,», и
   «Alternative/Indie» стал бы двумя жанрами — поэтому «Alternative & Indie».
@@ -23,10 +25,13 @@ JANITOR_DIR/genres-api.db (прогон можно прервать и прод�
   JANITOR_DIR/genres-proposed.json  по дорожке: предложенные жанры и откуда
 
   genres.py --api [--limit N]   пройти API по релизам, которых нет в кэше
-  genres.py --report            только собрать отчёт из кэша
+  genres.py --report [--quiet]  только собрать отчёт из кэша (и список для модели)
   genres.py --write [--dry]     записать genres-proposed.json в базу и в файлы;
                                 до записи прежние жанры — в genres-backup-*.json
+  genres.py --write --missing   то же, но только где жанра нет или он не из списка
   genres.py --undo ФАЙЛ         вернуть жанры из такой копии
+  genres.py --fresh [ДНЕЙ]      новинки (добавлены за ДНЕЙ, по умолчанию 3): API,
+                                отчёт, запись — шаг nightly.sh после postimport
 
 Discogs: нужен DISCOGS_TOKEN в окружении, не чаще 60 запросов в минуту.
 """
@@ -45,7 +50,7 @@ import requests  # noqa: E402
 import discography as disco  # noqa: E402
 import env  # noqa: E402
 
-FLAGS = {"--api", "--report", "--limit", "--write", "--dry", "--undo"}
+FLAGS = {"--api", "--report", "--limit", "--write", "--dry", "--undo", "--missing", "--quiet", "--fresh"}
 LASTFM_KEY = "2dc3914abf35f0d9c92d97d8f8e42b43"   # ключ приложения beets (beets.plugins.LASTFM_KEY)
 DG_TOKEN = os.environ.get("DISCOGS_TOKEN", "")
 DG_PAUSE = 1.05       # Discogs: 60 запросов в минуту с токеном
@@ -54,6 +59,10 @@ LF_MIN = 10           # тег альбома слабее (из 100) — шум
 CACHE = os.path.join(env.JANITOR_DIR, "genres-api.db")
 REPORT = os.path.join(env.JANITOR_DIR, "genres-report.txt")
 PROPOSED = os.path.join(env.JANITOR_DIR, "genres-proposed.json")
+AUDIO = os.path.join(env.JANITOR_DIR, "genres-audio.json")            # что услышала модель
+AUDIO_TODO = os.path.join(env.JANITOR_DIR, "genres-audio-todo.json")  # что ей слушать
+AUTO_BACKUP = os.path.join(env.JANITOR_DIR, "genres-backup-auto.jsonl")
+PRIOR_MIN = 0.15      # жанр исполнителя в подсказку модели — от этой доли его дорожек
 VA = {"various artists", "various", "va", "сборник", "разные исполнители", "v a"}
 UA = {"User-Agent": "beets-janitor/1.0 +https://github.com/JinkoSiz/beets-janitor"}
 
@@ -122,6 +131,14 @@ PUNK = ("punk", "hardcore", "oi", "emo", "crust", "ska")
 PARENT = {"Hip Hop": "Hip-Hop", "Electronic": "Electronic", "Rock": "Rock", "Pop": "Pop", "Latin": "Pop",
           "Funk / Soul": "R&B", "Jazz": "Jazz & Blues", "Blues": "Jazz & Blues", "Reggae": "Reggae",
           "Folk, World, & Country": "Chanson & Folk", "Classical": "Classical", "Stage & Screen": "Soundtrack"}
+# редкие старые теги, оставшиеся после записи 2026-12-08; мусор вроде «Другое»,
+# «Comedy», «Christian» не переводится — такие дорожки слушает модель
+TAG_MID = {"games": "Soundtrack", "original score": "Soundtrack", "score": "Soundtrack",
+           "video game music": "Soundtrack", "alt. rock": "Alternative & Indie", "alt rock": "Alternative & Indie",
+           "indie folk": "Alternative & Indie", "midwest emo": "Punk", "industrial metal": "Metal",
+           "neo-soul": "R&B", "funk": "R&B", "baile funk": "Phonk", "country": "Chanson & Folk",
+           "singer": "Chanson & Folk", "songwriter": "Chanson & Folk", "latin": "Pop", "worldwide": "Pop",
+           "psychedelic": "Rock"}
 DEEZER = {"rap/hip hop": "Hip-Hop", "rap": "Hip-Hop", "hip hop": "Hip-Hop", "electro": "Electronic",
           "dance": "Electronic", "techno/house": "Electronic", "dubstep": "Dubstep", "alternative": "Alternative & Indie",
           "rock": "Rock", "metal": "Metal", "pop": "Pop", "r&b": "R&B", "soul & funk": "R&B", "reggae": "Reggae",
@@ -225,7 +242,7 @@ def from_tags(old):
         p = part.strip().casefold()
         if not p or p == "horror punk":           # «Horrorcore / Horror Punk» у VELIAL SQUAD — рэп
             continue
-        m = DEEZER.get(p) or STYLE_MID.get(p)
+        m = DEEZER.get(p) or STYLE_MID.get(p) or TAG_MID.get(p)
         if not m:
             w = set(re.findall(r"[a-zа-яё]+", p))
             m = ("Hip-Hop" if w & {"rap", "hip", "hop", "rusrap", "рэп", "хип"} else
@@ -233,6 +250,35 @@ def from_tags(old):
                  "Electronic" if w & {"electro", "electronic", "dance", "edm"} else "Pop" if "pop" in w else None)
         mids.append(m)
     return pick(mids)
+
+
+def audio_scores(top):
+    """Стили, услышанные моделью ([«Hip Hop---Cloud Rap», 0.4], …) -> {наш жанр:
+    оценка}; перевод тот же, что для стилей Discogs."""
+    rap = any(l.startswith("Hip Hop---") for l, _ in top[:3])
+    sc = collections.defaultdict(float)
+    for label, a in top:
+        parent, _, style = label.partition("---")
+        m = style_mid(parent, style, rap or parent == "Hip Hop")[0] or PARENT.get(parent)
+        if m:
+            sc[m] = max(sc[m], a)
+    return sc
+
+
+def from_audio(sc, prior):
+    """Жанры дорожки по звуку. prior — Counter жанров других релизов того же
+    исполнителя: если они есть, выбираем среди них (модель промахивается в
+    тонких жанрах примерно через раз, а исполнитель редко меняет мир), звук лишь
+    решает, какой из его жанров ближе. Нет подсказки — только звук."""
+    if not sc:
+        return [], None
+    top = max(sc.values())
+    tot = sum(prior.values()) if prior else 0
+    cand = {g: k / tot for g, k in prior.items() if k / tot >= PRIOR_MIN} if tot else {}
+    if cand:
+        comb = {g: share + sc.get(g, 0) / top for g, share in cand.items()}
+        return pick(sorted(comb, key=lambda g: -comb[g])[:2]), "звук+исполнитель"
+    return pick([g for g in sorted(sc, key=lambda g: -sc[g]) if sc[g] >= 0.5 * top][:3]), "звук"
 
 
 # ---------------------------------------------------------------- кэш
@@ -382,7 +428,7 @@ def releases():
     con.row_factory = sqlite3.Row
     out = collections.defaultdict(list)
     for r in con.execute("SELECT i.id, i.artist, i.albumartist, i.title, i.album, i.genres, i.album_id, "
-                         "a.albumartist AS a_artist, a.album AS a_album FROM items i "
+                         "i.path, i.added, a.albumartist AS a_artist, a.album AS a_album FROM items i "
                          "LEFT JOIN albums a ON a.id = i.album_id"):
         if r["album_id"] is not None:
             who, rel = lead(r["a_artist"] or r["albumartist"], r["artist"]), r["a_album"] or r["album"]
@@ -391,8 +437,10 @@ def releases():
         # хвост версии мешает поиску: «Альбом (Deluxe Edition)», «Трек - Remix»
         rel = re.sub(r"\s*[\(\[][^\)\]]*(?:edition|deluxe|remaster|version|издание)[^\)\]]*[\)\]]", "",
                      str(rel or ""), flags=re.I).strip()
+        p = r["path"].decode("utf-8", "surrogateescape") if isinstance(r["path"], bytes) else str(r["path"] or "")
         out[(str(who).strip(), rel)].append({"id": r["id"], "artist": r["artist"], "title": r["title"],
-                                             "genres": r["genres"] or ""})
+                                             "genres": r["genres"] or "", "added": r["added"] or 0,
+                                             "path": p if os.path.isabs(p) else os.path.join(env.MUSIC_DIR, p)})
     con.close()
     return out
 
@@ -447,7 +495,7 @@ def split_old(v):
     return [p.strip() for p in re.split(r"\s*(?:\\␀|\x00|;|,)\s*", str(v or "")) if p.strip()]
 
 
-def report():
+def report(quiet=False):
     con = cache_db()
     rels = releases()
     prop, out = {}, []
@@ -457,6 +505,7 @@ def report():
     sub_who = collections.defaultdict(collections.Counter)
     artists = collections.defaultdict(lambda: {"n": 0, "old": collections.Counter(), "new": collections.Counter()})
     total = 0
+    rows, prior = [], collections.defaultdict(collections.Counter)
     for (artist, release), items in rels.items():
         main, subs, src, raw = lookup(con, artist, release, net=False)
         dg = con.execute("SELECT value FROM api WHERE src='discogs' AND key=?", ("%s|%s" % (artist, release),)
@@ -468,31 +517,49 @@ def report():
                 if style_mid((d.get("genre") or [""])[0], s, rap) == (None, None):
                     unmapped[s] += len(items)
         for it in items:
-            total += 1
             m, sb, sr, rw = main, subs, src, raw
             if not m:                             # API молчит — переводим старый тег
                 m, sb, sr, rw = from_tags(it["genres"]), [], ("тег" if from_tags(it["genres"]) else None), None
-            new = m + sb
-            by_src[sr or "нет данных"] += 1
-            old = split_old(it["genres"])
             for g in m:
-                by_genre[g] += 1
-            for g in sb:
-                by_sub[g] += 1
-                sub_who[g][artist] += 1
-            label = " / ".join(m) + (" + " + ", ".join(sb) if sb else "")
-            change[(" / ".join(old[:2]) or "—", label or "нет данных → модель")] += 1
-            a = artists[artist]
-            a["n"] += 1
-            a["old"][" / ".join(old[:2]) or "—"] += 1
-            a["new"][label or "?"] += 1
-            if new:
-                prop[it["id"]] = {"genres": new, "main": m, "sub": sb, "src": sr, "raw": rw}
+                prior[artist][g] += 1
+            rows.append((artist, it, m, sb, sr, rw))
+    # ни API, ни тег: что услышала модель (шаг 2), с подсказкой от исполнителя
+    audio = json.load(open(AUDIO, encoding="utf-8")) if os.path.exists(AUDIO) else {}
+    todo = []
+    for i, (artist, it, m, sb, sr, rw) in enumerate(rows):
+        if m:
+            continue
+        a = audio.get(str(it["id"]))
+        if a is None:
+            todo.append({"id": it["id"], "path": it["path"]})
+        elif a.get("top"):
+            m, sr = from_audio(audio_scores(a["top"]), prior.get(artist))
+            if m:
+                rows[i] = (artist, it, m, [], sr, [x[0] for x in a["top"][:3]])
+    json.dump(todo, open(AUDIO_TODO, "w", encoding="utf-8"), ensure_ascii=False)
+    for artist, it, m, sb, sr, rw in rows:
+        total += 1
+        new = m + sb
+        by_src[sr or "нет данных"] += 1
+        old = split_old(it["genres"])
+        for g in m:
+            by_genre[g] += 1
+        for g in sb:
+            by_sub[g] += 1
+            sub_who[g][artist] += 1
+        label = " / ".join(m) + (" + " + ", ".join(sb) if sb else "")
+        change[(" / ".join(old[:2]) or "—", label or "нет данных → модель")] += 1
+        a = artists[artist]
+        a["n"] += 1
+        a["old"][" / ".join(old[:2]) or "—"] += 1
+        a["new"][label or "?"] += 1
+        if new:
+            prop[it["id"]] = {"genres": new, "main": m, "sub": sb, "src": sr, "raw": rw}
     json.dump(prop, open(PROPOSED, "w", encoding="utf-8"), ensure_ascii=False)
     asked = con.execute("SELECT count(*) FROM api WHERE src='discogs'").fetchone()[0]
 
-    w("Жанры: пробный проход API, %s. В файлах ничего не менялось." % time.strftime("%Y-%m-%d %H:%M"))
-    w("Релизов %d (спрошено в Discogs: %d), дорожек %d." % (len(rels), asked, total))
+    w("Жанры: отчёт %s (API, перевод старого тега, звук). Записывает только --write." % time.strftime("%Y-%m-%d %H:%M"))
+    w("Релизов %d (спрошено в Discogs: %d), дорожек %d; модели ещё слушать: %d." % (len(rels), asked, total, len(todo)))
     w("")
     w("== Откуда жанр (дорожек)")
     for s, k in by_src.most_common():
@@ -520,7 +587,8 @@ def report():
     for s, k in unmapped.most_common(40):
         w("  %5d  %s" % (k, s))
     open(REPORT, "w", encoding="utf-8").write("\n".join(out) + "\n")
-    print("\n".join(out[:45]))
+    if not quiet:
+        print("\n".join(out[:45]))
 
 # ---------------------------------------------------------------- запись
 def _set_genres(lib, plan, why):
@@ -564,7 +632,13 @@ def util_path(it):
     return util.displayable_path(it.path)
 
 
-def write(dry):
+VOCAB = set(MID) | set(SUBS)
+
+
+def write(dry, missing=False, since=None):
+    """missing — только дорожки без жанра или с жанром не из списка (жанр,
+    который хозяин поставил руками из списка, не перетирается); since — только
+    добавленные позже этого времени (новинки)."""
     import retry
     prop = json.load(open(PROPOSED, encoding="utf-8"))
     lib = retry.open_library()
@@ -579,21 +653,50 @@ def write(dry):
         if old == p["genres"]:
             same += 1
             continue
+        if since and (it.added or 0) < since:
+            continue
+        if missing and old and all(g in VOCAB for g in old):
+            continue
         plan[iid] = p["genres"]
         backup[iid] = {"genres": old, "path": util_path(it)}
         kinds["был пустой" if not old else "был другой"] += 1
-    print("в предложении %d дорожек: менять %d (%s), уже так %d, удалены из базы %d" % (
-        len(prop), len(plan), ", ".join("%s %d" % kv for kv in kinds.items()), same, gone), flush=True)
+    auto = bool(missing or since)
+    if plan or not auto:
+        print("в предложении %d дорожек: менять %d (%s), уже так %d, удалены из базы %d" % (
+            len(prop), len(plan), ", ".join("%s %d" % kv for kv in kinds.items()), same, gone), flush=True)
     if dry or not plan:
         return
-    bk = os.path.join(env.JANITOR_DIR, "genres-backup-%s.json" % time.strftime("%Y%m%d-%H%M"))
-    json.dump(backup, open(bk, "w", encoding="utf-8"), ensure_ascii=False)
+    if auto:      # ночные и ежедневные записи — одной строкой в общий файл
+        bk = AUTO_BACKUP
+        with open(bk, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"at": time.strftime("%F %T"), "items": backup}, ensure_ascii=False) + "\n")
+        why = "жанры %s; прежние — строкой в %s" % ("новинок" if since else "дорожек без жанра",
+                                                   os.path.basename(bk))
+    else:
+        bk = os.path.join(env.JANITOR_DIR, "genres-backup-%s.json" % time.strftime("%Y%m%d-%H%M"))
+        json.dump(backup, open(bk, "w", encoding="utf-8"), ensure_ascii=False)
+        why = "жанры из genres-proposed.json; откат: genres.py --undo %s" % os.path.basename(bk)
     print("прежние жанры: %s" % bk, flush=True)
-    done, fails = _set_genres(lib, plan, "жанры из genres-proposed.json; откат: genres.py --undo %s"
-                              % os.path.basename(bk))
+    done, fails = _set_genres(lib, plan, why)
     print("записано %d, файл не записался %d" % (done, len(fails)), flush=True)
     for f in fails[:20]:
         print("   не записан: %s" % f)
+
+
+def fresh(days):
+    """Новинки: спросить API про их релизы, пересобрать предложение, записать
+    только им. Без токена Discogs — что есть в кэше, Deezer и перевод тега."""
+    since = time.time() - days * 86400
+    rels = releases()
+    keys = [k for k, items in rels.items() if any(it["added"] >= since for it in items)]
+    if keys and DG_TOKEN:
+        con = cache_db()
+        for artist, release in keys:
+            lookup(con, artist, release)
+    elif keys:
+        print("нет DISCOGS_TOKEN: новинки только по кэшу и тегам", flush=True)
+    report(quiet=True)
+    write(False, since=since)
 
 
 def undo(path):
@@ -612,11 +715,14 @@ def main():
     if not args or any(a not in FLAGS and not a.isdigit() for a in args):
         sys.exit(__doc__)
     if "--write" in args:
-        return write("--dry" in args)
+        return write("--dry" in args, missing="--missing" in args)
+    if "--fresh" in args:
+        i = args.index("--fresh")
+        return fresh(int(args[i + 1]) if i + 1 < len(args) and args[i + 1].isdigit() else 3)
     if "--api" in args:
         lim = int(args[args.index("--limit") + 1]) if "--limit" in args else None
         api_pass(lim)
-    report()
+    report(quiet="--quiet" in args)
 
 
 if __name__ == "__main__":
